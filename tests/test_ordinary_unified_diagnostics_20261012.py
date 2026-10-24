@@ -8,13 +8,13 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from picture_capture.ordinary_unified_diagnostics import (
+from picture_capture.ordinary.unified_diagnostics import (
     SCHEMA, compose_ordinary_evidence_report,
 )
-from picture_capture.ordinary_unified_visualization import (
+from picture_capture.ordinary.unified_visualization import (
     draw_unified_candidate_overlay, format_candidate_detail,
 )
-import picture_capture.large_head_visualization_ui as large_ui
+import picture_capture.ui.large_head_visualization as large_ui
 
 
 def _row(number, y, role, *, column=0):
@@ -161,7 +161,7 @@ def test_layout_ui_counts_are_exactly_the_exported_unified_json(monkeypatch):
         large_ui, "get_large_head_debug_snapshot", lambda app: snapshot,
     )
     # Imported lazily, patch its own function object once too.
-    from picture_capture import ordinary_unified_visualization as vis
+    from picture_capture.ordinary import unified_visualization as vis
     canvas = _Canvas()
     app = SimpleNamespace(image=object(), canvas=canvas, view_scale=1)
     vis.draw_unified_candidate_overlay(app, layout_enabled=True)
@@ -217,9 +217,9 @@ def test_shadow_flags_body_indent_after_verified_bracket_without_deleting_line()
 
 
 def test_layout_role_strips_are_directly_based_on_exported_physical_rows(monkeypatch):
-    from picture_capture.layout_visualization_summary import _draw_role_strips
+    from picture_capture.layout.visualization_summary import _draw_role_strips
 
-    import picture_capture.large_head_visualization_ui as ui
+    import picture_capture.ui.large_head_visualization as ui
     report = _report()
     rows = _layout()["physical_rows"]
     for row in rows:
@@ -254,8 +254,8 @@ def test_layout_role_strips_are_directly_based_on_exported_physical_rows(monkeyp
 def test_real_diagnostic_builder_and_layout_row_export_share_schema(monkeypatch):
     """Integration boundary: detector trace, Layout snapshot and final PDIC."""
     from PIL import Image
-    from picture_capture import large_head_visual_diagnostics as diag
-    from picture_capture.layout_transform import LayoutTransform
+    from picture_capture.ordinary import large_head_visual_diagnostics as diag
+    from picture_capture.geometry.layout_transform import LayoutTransform
     from picture_capture.models import AppSettings, Entry
     from picture_capture import processing
 
@@ -305,7 +305,7 @@ def test_real_diagnostic_builder_and_layout_row_export_share_schema(monkeypatch)
     # Patch the module dict, restoring it without invoking mirrored setattr.
     monkeypatch.setitem(processing.__dict__, "detect_entries", fake_detect)
     monkeypatch.setattr(
-        "picture_capture.ordinary_large_head_evidence._uses_cjk_large_heads",
+        "picture_capture.ordinary.large_head_evidence._uses_cjk_large_heads",
         lambda settings: True,
     )
     image = Image.new("RGB", (460, 500), "white")

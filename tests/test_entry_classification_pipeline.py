@@ -16,9 +16,9 @@ from picture_capture.entry_classification import (
     set_entry_scale_manual,
     write_classification_sidecar,
 )
-from picture_capture.entry_classification_fields import install_entry_classification_fields
+from picture_capture.proofreading.entry_classification_fields import install_entry_classification_fields
 from picture_capture.models import AppSettings, Entry
-from picture_capture.training_baseline import (
+from picture_capture.training.baseline import (
     baseline_path_for_pdic,
     build_write_pdic_capture,
 )
@@ -195,7 +195,7 @@ class _ReviewVar:
 
 
 def test_static_review_classification_helpers_sync_and_persist_change(monkeypatch):
-    import picture_capture.review_entry_classification_ui as review
+    import picture_capture.proofreading.entry_classification_ui as review
 
     entry = Entry(
         word="",
@@ -235,7 +235,7 @@ def test_static_review_classification_helpers_sync_and_persist_change(monkeypatc
 def test_review_and_marker_ocr_are_wired_to_canonical_classification():
     import picture_capture.app as app_module
     import picture_capture.processing_core as processing_core
-    import picture_capture.review_entry_classification_ui as review
+    import picture_capture.proofreading.entry_classification_ui as review
 
     marker_ocr_source = Path(processing_core.__file__).read_text(encoding="utf-8")
     app_source = Path(app_module.__file__).read_text(encoding="utf-8")
@@ -262,7 +262,7 @@ def test_review_and_marker_ocr_are_wired_to_canonical_classification():
 def test_gui_composition_uses_static_pdic_io_and_review_classification():
     import picture_capture.app as app_module
     import picture_capture.bootstrap.gui as gui_bootstrap
-    import picture_capture.gui_io as gui_io
+    import picture_capture.io.gui_io as gui_io
 
     source = Path(gui_bootstrap.__file__).read_text(encoding="utf-8")
     assert "install_pdic_classification(formats)" not in source
@@ -275,9 +275,13 @@ def test_gui_composition_uses_static_pdic_io_and_review_classification():
     assert "install_review_entry_classification(app_module)" not in source
 
     app_source = Path(app_module.__file__).read_text(encoding="utf-8")
-    assert "self.active_crop_host = ttk.Frame(editor_area" in app_source
-    assert app_source.count("sync_review_entry_classification(self)") >= 2
-    assert '"大字头切图高："' in app_source
+    review_source = (Path(app_module.__file__).parent / "ui/review_workspace_workflow.py").read_text(encoding="utf-8")
+    assert "self.active_crop_host = ttk.Frame(editor_area" in review_source
+    entry_source = (Path(app_module.__file__).parent / "ui/review_entry_actions.py").read_text(encoding="utf-8")
+    assert (app_source.count("sync_review_entry_classification(self)")
+            + review_source.count("sync_review_entry_classification(self)")
+            + entry_source.count("sync_review_entry_classification(self)")) >= 2
+    assert '"大字头切图高："' in review_source
 
 
 def test_gui_baseline_capture_wraps_core_classification_without_reinstall(tmp_path: Path):
@@ -336,8 +340,8 @@ def test_gui_baseline_capture_wraps_core_classification_without_reinstall(tmp_pa
 def test_gui_pdic_io_resolves_current_formats_callables_at_call_time(
     tmp_path: Path, monkeypatch,
 ):
-    import picture_capture.gui_io as gui_io
-    from picture_capture import formats
+    import picture_capture.io.gui_io as gui_io
+    from picture_capture.io import formats
 
     reads: list[Path] = []
     writes: list[tuple[Path, list[Entry]]] = []
@@ -380,7 +384,8 @@ def test_gui_pdic_io_resolves_current_formats_callables_at_call_time(
 
 def test_core_composition_installs_classification_for_non_gui_consumers():
     import picture_capture
-    from picture_capture import formats, processing
+    from picture_capture.io import formats
+    from picture_capture import processing
     from picture_capture.bootstrap.core import build_core_services
 
     build_core_services()

@@ -9,10 +9,10 @@ from types import SimpleNamespace
 
 from PIL import Image
 
-from picture_capture import ordinary_large_head_evidence as detector
+from picture_capture.ordinary import large_head_evidence as detector
 from picture_capture.models import AppSettings, Entry
-from picture_capture.ordinary_evidence_fusion import promote_evidence_to_layout_roles
-from picture_capture.ordinary_large_head_role_guard import (
+from picture_capture.ordinary.evidence_fusion import promote_evidence_to_layout_roles
+from picture_capture.ordinary.large_head_role_guard import (
     _nearest_row,
     strict_candidate_starts_at_row_front,
 )
@@ -120,7 +120,7 @@ def test_detector_emits_printed_row_start_not_glyph_ink_top(monkeypatch):
         lambda ink, line_height, diagnostics=None: [(68, 145, 203, 263)],
     )
     monkeypatch.setattr(
-        "picture_capture.layout_column_drift._analysis_left_for_column",
+        "picture_capture.layout.column_drift._analysis_left_for_column",
         lambda columns, position, reference: 100,
     )
     settings = AppSettings(

@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from picture_capture.marker_refinement_fixed_band import fixed_half_gutter_band
+from picture_capture.refinement.fixed_band import fixed_half_gutter_band
 from picture_capture.models import AppSettings, Entry
-from picture_capture import marker_refinement_analysis as prep
+from picture_capture.refinement import analysis as prep
 
 
 def _geometry(starts=(10, 100), widths=(70, 70)):
@@ -43,7 +43,7 @@ def test_invalid_page_geometry_fails_closed():
 def test_fast_preparation_forces_temporary_whitefill_and_skips_auto_layout(
     monkeypatch, tmp_path,
 ):
-    from picture_capture import dictionary_page_layout_policy as policy
+    from picture_capture.design import layout_policy as policy
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("fast Y must not call page layout detection")
@@ -95,10 +95,10 @@ def test_fast_preparation_forces_temporary_whitefill_and_skips_auto_layout(
 
 def test_y_engine_checks_the_actual_fast_band_without_entering_next_column(monkeypatch):
     from picture_capture import processing_core
-    from picture_capture.marker_refinement_top_edge import (
+    from picture_capture.refinement.top_edge import (
         refine_existing_marker_to_ink_top,
     )
-    from picture_capture import marker_refinement_top_edge
+    from picture_capture.refinement import top_edge as marker_refinement_top_edge
 
     calls = []
 
@@ -120,26 +120,30 @@ def test_y_engine_checks_the_actual_fast_band_without_entering_next_column(monke
     image = Image.new("RGB", (210, 120), "white")
     entries = [Entry(word="first", x=10, y=40),
                Entry(word="next", x=100, y=60)]
-    result, stats = processing_core._refine_existing_entries_with_geometry(
-        entries, settings, image, geo,
-        align_to_ink_top=True, fixed_half_gutter=True,
-    )
-    assert calls == [(0, 90, 10, 40), (90, 180, 100, 60)]
-    assert [(x.word, x.x, x.y) for x in result] == [
-        ("first", 10, 40), ("next", 100, 60),
-    ]
-    assert stats["moved"] == 0
+    # Both explicit button modes must examine the exact same full column
+    # +/- half-gutter evidence; only the source of geometry may differ.
+    for fast in (False, True):
+        calls.clear()
+        result, stats = processing_core._refine_existing_entries_with_geometry(
+            entries, settings, image, geo,
+            align_to_ink_top=True, fixed_half_gutter=fast,
+        )
+        assert calls == [(0, 90, 10, 40), (90, 180, 100, 60)]
+        assert [(x.word, x.x, x.y) for x in result] == [
+            ("first", 10, 40), ("next", 100, 60),
+        ]
+        assert stats["moved"] == 0
 
 
 def test_fast_button_and_spawn_worker_have_isolated_mode():
     from picture_capture.ui.compact_task_menus import ACTION_GROUPS
-    from picture_capture.marker_refinement_parallel import refine_page_job
+    from picture_capture.refinement.parallel import refine_page_job
     import inspect
 
     assert any(("精修Y·固定半栏距", "refine_y_fixed_half_gutter") in group
                for group in ACTION_GROUPS if group)
     assert inspect.signature(refine_page_job).parameters["fixed_half_gutter"].default is False
-    app = (Path(__file__).resolve().parents[1]
-           / "src/picture_capture/app.py").read_text(encoding="utf-8")
-    assert "return str(pages[index]), settings, index, fixed_half_gutter" in app
-    assert "foreground_page_edit=True, allow_pdic_edits=True" in app
+    marker_actions = (Path(__file__).resolve().parents[1]
+                      / "src/picture_capture/ui/selected_marker_actions.py").read_text(encoding="utf-8")
+    assert "settings, index, fixed_half_gutter" in marker_actions
+    assert "foreground_page_edit=True, allow_pdic_edits=True" in marker_actions

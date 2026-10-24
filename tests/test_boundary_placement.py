@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from PIL import Image, ImageDraw
 
-from picture_capture.boundary_placement import refine_boundaries_toward_head_top
-from picture_capture.dictionary_page_design import (
+from picture_capture.layout.boundary_placement import refine_boundaries_toward_head_top
+from picture_capture.design.page_design import (
     ColumnDesign,
     DictionaryPageLayout,
     PageRegion,
     PageRegions,
 )
-from picture_capture.layout_transform import LayoutTransform
+from picture_capture.geometry.layout_transform import LayoutTransform
 from picture_capture.models import AppSettings, Entry
 
 

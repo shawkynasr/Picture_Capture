@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-import picture_capture.layout_role_provenance as provenance
+import picture_capture.layout.role_provenance as provenance
 
 
 def test_indent_blocks_are_annotated_from_matching_layout_lines(monkeypatch):
@@ -67,12 +67,13 @@ def test_phase5j_static_provenance_and_later_wrapper_order():
     root = Path(__file__).resolve().parents[1]
     package = root / "src" / "picture_capture"
     gui = (package / "bootstrap" / "gui.py").read_text(encoding="utf-8")
-    shared = (package / "layout_visualization_shared.py").read_text(encoding="utf-8")
-    summary = (package / "layout_visualization_summary.py").read_text(encoding="utf-8")
+    shared = (package / "layout/visualization_shared.py").read_text(encoding="utf-8")
+    summary = (package / "layout/visualization_summary.py").read_text(encoding="utf-8")
     guard = (root / "scripts" / "architecture_guard.py").read_text(encoding="utf-8")
 
     assert not (package / "layout_role_provenance_runtime.py").exists()
-    assert (package / "layout_role_provenance.py").exists()
+    assert not (package / "layout_role_provenance.py").exists()
+    assert (package / "layout" / "role_provenance.py").exists()
     assert "_indent_blocks_from_understanding = indent_blocks_with_entry_sources" in shared
     assert "add_entry_source_summary" in summary
     assert "install_layout_role_provenance" not in gui

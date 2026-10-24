@@ -2,10 +2,10 @@
 from types import SimpleNamespace
 from PIL import Image
 
-from picture_capture.layout_mask_source_guard import (
+from picture_capture.layout.mask_source_guard import (
     missing_saved_illustrations, saved_illustration_stamp, detection_mask_source_path,
 )
-from picture_capture import layout_step_replay_ui as replay
+from picture_capture.ui import layout_step_replay as replay
 from picture_capture import processing
 
 
@@ -38,7 +38,7 @@ def test_replay_forwards_original_path_without_writing_pdic(monkeypatch, tmp_pat
 
 
 def test_missing_ppp_preflight_and_cache_invalidation(monkeypatch, tmp_path):
-    import picture_capture.layout_mask_source_guard as guard
+    import picture_capture.layout.mask_source_guard as guard
     monkeypatch.setattr(guard, "ppp_read_path_for_image",
                         lambda page: tmp_path / (page.stem + ".PPP"))
     page = tmp_path / "scan.png"
@@ -60,7 +60,7 @@ def test_replay_ocr_and_fusion_paths_receive_original_image_path():
     src = Path(__file__).parents[1] / "src" / "picture_capture"
     app = (src / "app.py").read_text(encoding="utf-8")
     controller = (src / "ui/controllers/detection.py").read_text(encoding="utf-8")
-    replay_src = (src / "layout_step_replay_ui.py").read_text(encoding="utf-8")
+    replay_src = (src / "ui" / "layout_step_replay.py").read_text(encoding="utf-8")
     assert "source_image_path=detection_mask_source_path(" in app
     assert "source_image_path=detection_mask_source_path(" in controller
     assert "_run_replay, source, settings, page_index, page_sections, source_path," in replay_src

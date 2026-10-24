@@ -11,7 +11,7 @@ import tkinter as tk
 from tkinter import font as tkfont, ttk
 from typing import Any
 
-from ..ui_compat import screen_work_area
+from .compat import screen_work_area
 
 from .compact_display_menu import build_compact_display_menu
 from .compact_headword_profile_menu import build_headword_profile_menu
@@ -758,7 +758,7 @@ def choose_workspace_section(app: Any, title: str) -> None:
         if title_label is not None:
             title_label.unbind("<Button-1>")
     section.pack(side="top", fill="x")
-    from ..illustrated_profile import effective_page_kind
+    from ..illustration.profile import effective_page_kind
     heading = next(
         (label for label, _icon, section_title in TASK_GROUPS
          if section_title == title), title,

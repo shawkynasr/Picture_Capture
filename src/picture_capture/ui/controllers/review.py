@@ -5,8 +5,8 @@ import tkinter as tk
 from tkinter import messagebox
 from typing import Any
 
-from ...collation import LATIN_ORDER, collation_key, display_key, profile_label
-from ...formats import pdic_path, read_pdic
+from ...lexicon.collation import LATIN_ORDER, collation_key, display_key, profile_label
+from ...io.formats import pdic_path, read_pdic
 
 
 class ReviewController:
@@ -35,7 +35,7 @@ class ReviewController:
                 candidates = list(payload.get("review_candidates") or [])
             else:
                 candidates = list(preloaded_candidates)
-            from ...ocr_final_decisions import (
+            from ...ocr.final_decisions import (
                 apply_final_review_annotations, load_current_final_decisions,
             )
             page = getattr(app, "current_page", None)

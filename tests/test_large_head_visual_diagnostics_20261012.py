@@ -5,13 +5,13 @@ from types import SimpleNamespace
 
 from PIL import Image, ImageDraw
 
-from picture_capture.layout_transform import LayoutTransform
+from picture_capture.geometry.layout_transform import LayoutTransform
 from picture_capture.models import AppSettings
-from picture_capture.ordinary_large_head_evidence import (
+from picture_capture.ordinary.large_head_evidence import (
     detect_ordinary_large_head_entries,
 )
-from picture_capture import large_head_visualization_ui as ui
-from picture_capture import layout_visualization_ui_v3 as v3
+from picture_capture.ui import large_head_visualization as ui
+from picture_capture.ui import layout_visualization_ui_v3 as v3
 
 
 class _Flag:
@@ -178,7 +178,7 @@ def test_session_only_switch_never_becomes_an_appsettings_field(monkeypatch):
     """Regression for AttributeError: no 'show_large_head_diagnostics'."""
     import tkinter as tk
     from tkinter import ttk
-    import picture_capture.layout_visualization_ui_v3 as layout_controls
+    import picture_capture.ui.layout_visualization_ui_v3 as layout_controls
 
     class Widget:
         def __init__(self, parent, **kwargs):
@@ -220,7 +220,7 @@ def test_real_compact_display_panel_contains_same_session_toggle():
     ).read_text(encoding="utf-8")
     helper = (
         root / "src" / "picture_capture"
-        / "large_head_visualization_ui.py"
+        / "ui" / "large_head_visualization.py"
     ).read_text(encoding="utf-8")
     assert 'check(row, "显示大字头检测", large_var, toggle_large_heads)' in source
     assert 'row, text="导出统一Layout诊断 JSON", command=export_unified_layout' in source
@@ -307,7 +307,7 @@ def test_ordinary_marker_stage_trace_snapshots_exact_provenance_without_mutation
 
 
 def test_role_change_debug_trace_exposes_precise_source_and_role_transitions():
-    from picture_capture.layout_core_understanding import _debug_role_changes
+    from picture_capture.layout.core_understanding import _debug_role_changes
 
     original = {4: {"column": 0, "canonical_y": 204,
                     "role": "body", "source": "indent"}}

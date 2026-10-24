@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from PIL import Image
 
-import picture_capture.illustration_fill_opacity as fill
+import picture_capture.illustration.fill_opacity as fill
 from picture_capture.models import AppSettings, PolygonRegion
 from picture_capture.ui.settings import schema
 
@@ -112,10 +112,12 @@ def test_settings_schema_owns_illustration_opacity_statically():
 def test_app_source_uses_direct_static_polygon_opacity_path():
     root = Path(__file__).resolve().parents[1]
     source = (root / "src/picture_capture/app.py").read_text(encoding="utf-8")
-    assert "clear_alpha_polygon_records(self)" in source
-    assert "create_alpha_canvas_polygon(" in source
-    assert "opacity=self.settings.illustration_fill_opacity" in source
-    assert "refresh_alpha_polygon_fill(self, region_index)" in source
+    render_source = (root / "src/picture_capture/ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
+    pointer_source = (root / "src/picture_capture/ui/canvas_pointer_workflow.py").read_text(encoding="utf-8")
+    assert "clear_alpha_polygon_records(self)" in render_source
+    assert "create_alpha_canvas_polygon(" in render_source
+    assert "opacity=self.settings.illustration_fill_opacity" in render_source
+    assert "refresh_alpha_polygon_fill(self, region_index)" in pointer_source
     state = (root / "src/picture_capture/ui/quick_state.py").read_text(encoding="utf-8")
     display = (root / "src/picture_capture/ui/compact_display_menu.py").read_text(encoding="utf-8")
     assert '"illustration_fill_opacity": int' in state

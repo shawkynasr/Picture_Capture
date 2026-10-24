@@ -6,12 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from picture_capture.formats import pdic_path, read_pdic, write_pdic
+from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
 from picture_capture.models import Entry
-from picture_capture.proofreading_transactions import (
+from picture_capture.proofreading.transactions import (
     ReviewSessionHistory, snapshot_review,
 )
-from picture_capture import proofreading_transactions as module
+from picture_capture.proofreading import transactions as module
 
 
 class Var:
@@ -133,7 +133,7 @@ def test_ocr_or_override_drift_refuses_snapshot_and_undo(tmp_path, sidecar):
 
 
 def test_simplified_sidecar_change_is_reversed_with_saved_pdic(tmp_path):
-    from picture_capture.project_storage import simplified_review_path_for_image
+    from picture_capture.persistence.project_storage import simplified_review_path_for_image
     page, rows, review = _case(tmp_path)
     before = snapshot_review(review)
     assert before
@@ -208,15 +208,18 @@ def test_single_unlinked_deleted_row_is_undoable(tmp_path):
 def test_ui_wiring_exposes_explicit_review_save_undo_redo():
     from picture_capture import app as gui
     source = Path(gui.__file__).read_text("utf-8")
-    assert 'self._review_flat_button(row1, "撤销保存"' in source
-    assert 'self._review_flat_button(row1, "重做保存"' in source
-    assert "record_review_after(self, transaction_before)" in source
-    assert "record_review_after(self, transaction_before, allow_unbound=True)" in source
+    review_source = (Path(gui.__file__).parent / "ui/review_workspace_workflow.py").read_text("utf-8")
+    assert 'self._review_flat_button(row1, "撤销保存"' in review_source
+    assert 'self._review_flat_button(row1, "重做保存"' in review_source
+    page_source = (Path(gui.__file__).parent / "ui/review_page_lifecycle.py").read_text("utf-8")
+    entry_source = (Path(gui.__file__).parent / "ui/review_entry_actions.py").read_text("utf-8")
+    assert "record_review_after(self, transaction_before)" in page_source
+    assert "record_review_after(self, transaction_before, allow_unbound=True)" in entry_source
 
 
 
 def test_multi_file_interruption_rolls_back_without_changing_ui(tmp_path, monkeypatch):
-    from picture_capture.project_storage import simplified_review_path_for_image
+    from picture_capture.persistence.project_storage import simplified_review_path_for_image
     page, rows, review = _case(tmp_path)
     simplified = simplified_review_path_for_image(page)
     simplified.parent.mkdir(parents=True, exist_ok=True)
@@ -248,7 +251,7 @@ def test_multi_file_interruption_rolls_back_without_changing_ui(tmp_path, monkey
 
 
 def test_crash_recovery_rolls_back_partial_two_file_update(tmp_path):
-    from picture_capture.project_storage import simplified_review_path_for_image
+    from picture_capture.persistence.project_storage import simplified_review_path_for_image
     page, rows, review = _case(tmp_path)
     simplified = simplified_review_path_for_image(page)
     simplified.parent.mkdir(parents=True, exist_ok=True)
@@ -269,7 +272,7 @@ def test_crash_recovery_rolls_back_partial_two_file_update(tmp_path):
 
 
 def test_complete_multifile_recovery_keeps_target_and_clears_marker(tmp_path):
-    from picture_capture.project_storage import simplified_review_path_for_image
+    from picture_capture.persistence.project_storage import simplified_review_path_for_image
     page, rows, review = _case(tmp_path)
     simplified = simplified_review_path_for_image(page)
     original = pdic_path(page).read_bytes()
@@ -498,7 +501,7 @@ def test_external_sidecar_change_at_last_preflight_refuses_undo(tmp_path, monkey
 
 @pytest.mark.parametrize("source", ["section", "profile"])
 def test_section_or_profile_drift_invalidates_saved_history(tmp_path, source):
-    from picture_capture.project_storage import (
+    from picture_capture.persistence.project_storage import (
         page_sections_path_for_image, profile_path,
     )
     page, rows, review = _case(tmp_path)
@@ -519,7 +522,7 @@ def test_section_or_profile_drift_invalidates_saved_history(tmp_path, source):
 
 @pytest.mark.parametrize("source", ["section", "profile"])
 def test_section_or_profile_last_moment_source_race_refuses_undo(tmp_path, monkeypatch, source):
-    from picture_capture.project_storage import (
+    from picture_capture.persistence.project_storage import (
         page_sections_path_for_image, profile_path,
     )
     page, rows, review = _case(tmp_path)
@@ -587,7 +590,7 @@ def _manual_owned_case(tmp_path):
 
 
 def test_three_file_owned_bundle_atomic_commit_without_editing_live_rows(tmp_path):
-    from picture_capture.project_storage import simplified_review_path_for_image
+    from picture_capture.persistence.project_storage import simplified_review_path_for_image
     page, rows, review, override, _cache = _manual_owned_case(tmp_path)
     simplified = simplified_review_path_for_image(page)
     simplified.parent.mkdir(parents=True, exist_ok=True)
@@ -612,7 +615,7 @@ def test_three_file_owned_bundle_atomic_commit_without_editing_live_rows(tmp_pat
 def test_three_file_owned_bundle_write_failure_recovers_without_ui_mutation(
     tmp_path, monkeypatch, failed_role,
 ):
-    from picture_capture.project_storage import simplified_review_path_for_image
+    from picture_capture.persistence.project_storage import simplified_review_path_for_image
     page, rows, review, override, _cache = _manual_owned_case(tmp_path)
     simplified = simplified_review_path_for_image(page)
     simplified.parent.mkdir(parents=True, exist_ok=True)
@@ -647,7 +650,7 @@ def test_three_file_owned_bundle_write_failure_recovers_without_ui_mutation(
 
 
 def test_three_file_crash_mid_commit_reopens_with_trusted_manual_path(tmp_path):
-    from picture_capture.project_storage import simplified_review_path_for_image
+    from picture_capture.persistence.project_storage import simplified_review_path_for_image
     page, _, _, override, _cache = _manual_owned_case(tmp_path)
     simplified = simplified_review_path_for_image(page)
     original_pdic = pdic_path(page).read_bytes()
@@ -675,7 +678,7 @@ def test_three_file_crash_mid_commit_reopens_with_trusted_manual_path(tmp_path):
 
 
 def test_three_file_completed_commit_recovery_keeps_all_targets(tmp_path):
-    from picture_capture.project_storage import simplified_review_path_for_image
+    from picture_capture.persistence.project_storage import simplified_review_path_for_image
     page, _, _, override, _cache = _manual_owned_case(tmp_path)
     simplified = simplified_review_path_for_image(page)
     old = pdic_path(page).read_bytes()
@@ -749,7 +752,7 @@ def test_manual_recovery_never_trusts_ambiguous_path(tmp_path):
 
 def test_application_page_reopen_supplies_trusted_candidate_override_path():
     from picture_capture import app as gui
-    code = Path(gui.__file__).read_text(encoding="utf-8")
+    code = (Path(gui.__file__).parent / "ui/project_session_workflow.py").read_text(encoding="utf-8")
     assert "recover_pending_for_page(target_page, manual_path=trusted_manual_path)" in code
 
 

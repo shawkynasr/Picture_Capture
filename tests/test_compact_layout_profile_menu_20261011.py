@@ -2,10 +2,10 @@
 from pathlib import Path
 
 from picture_capture.models import AppSettings
-from picture_capture.profile_indent_ui import (
+from picture_capture.profile.indent_ui import (
     INDENT_TYPE_CHOICES, apply_indent_type_label, indent_type_label,
 )
-from picture_capture.profile_semantics import (
+from picture_capture.profile.semantics import (
     READING_LABELS, apply_reading_choice, reading_choice_from_settings,
 )
 from picture_capture.ui import compact_layout_profile_menu
@@ -136,14 +136,15 @@ def test_crop_width_lives_in_postproduction_and_reuses_live_float_setting():
 
 def test_review_right_panel_opens_only_reference_list_by_default():
     source = (BASE / "app.py").read_text(encoding="utf-8")
+    review_source = (BASE / "ui/review_workspace_workflow.py").read_text(encoding="utf-8")
     start = source.index("self.review_right_section_expanded = {")
     end = source.index("self._review_right_sections:", start)
     initial = source[start:end]
     assert 'value=(key == "reference")' in initial
     assert '("display", "digit", "accent", "ocr", "network", "reference")' in initial
     assert 'value=(key not in {"digit", "accent"})' not in initial
-    assert 'right, "reference", "参考词表",' in source
-    assert 'fill="both", expand=True, pady=(0, 0)' in source
+    assert 'right, "reference", "参考词表",' in review_source
+    assert 'fill="both", expand=True, pady=(0, 0)' in review_source
     assert 'def _toggle_review_right_section(self, key: str)' in source
     assert 'body.pack_forget()' in source
     assert 'body.pack(fill="both", expand=True)' in source
@@ -161,7 +162,7 @@ def test_layout_autodetect_button_reuses_seven_field_range_detector():
     assert 'app._attach_tooltip(\n        detect_button,' in source
     assert 'def detect_layout_current(self) -> None:' in app_source
     assert 'return _run_detect_layout_current(self)' in app_source
-    detector = (BASE / "layout_detection_actions.py").read_text(encoding="utf-8")
+    detector = (BASE / "ui/layout_detection_actions.py").read_text(encoding="utf-8")
     detector = detector.split('def detect_layout_current(self) -> None:', 1)[1].split(
         'def detect_layout_consistency_selected(self)', 1
     )[0]

@@ -2,10 +2,10 @@ from dataclasses import replace
 
 from PIL import Image
 
-from picture_capture.layout_scale_experiment import (
+from picture_capture.layout.scale_experiment import (
     choose_layout_scale, detect_at_scale, restore_source_estimate,
 )
-from picture_capture.layout_detection import LayoutEstimate
+from picture_capture.layout.detection import LayoutEstimate
 from picture_capture.models import AppSettings
 
 
@@ -95,7 +95,7 @@ def test_safe_default_scaled_fields(monkeypatch):
 
 
 def test_shared_and_layout_denoise_are_independent(tmp_path):
-    from picture_capture.adaptive_denoise import resolve_denoise_strength
+    from picture_capture.preprocess.adaptive_denoise import resolve_denoise_strength
     from picture_capture.ui.settings import schema
     off = AppSettings(analysis_denoise_enabled=False, layout_denoise_enabled=True)
     assert resolve_denoise_strength(off) == "off"

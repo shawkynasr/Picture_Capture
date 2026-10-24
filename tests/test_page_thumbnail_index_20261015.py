@@ -8,9 +8,9 @@ from types import SimpleNamespace
 from PIL import Image
 
 from picture_capture.models import AppSettings
-from picture_capture.page_list_helpers import _sorted_page_list_rows
-from picture_capture.page_thumbnail_tasks import ThumbnailResult
-from picture_capture.project_storage import settings_path
+from picture_capture.project.page_list_helpers import _sorted_page_list_rows
+from picture_capture.thumbnail.tasks import ThumbnailResult
+from picture_capture.persistence.project_storage import settings_path
 from picture_capture.ui.page_thumbnails import (
     DEFAULT_THUMBNAIL_WIDTH, MAX_THUMBNAIL_WIDTH, MIN_THUMBNAIL_WIDTH,
     PageThumbnailController, normalized_thumbnail_width, preview_bounds,

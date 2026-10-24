@@ -7,7 +7,7 @@ import pickle
 
 from PIL import Image, ImageDraw
 
-from picture_capture.layout_rows_cache import (
+from picture_capture.layout.rows_cache import (
     CACHE_DIRNAME,
     capture_layout_rows,
     load_layout_rows_cache,
@@ -15,9 +15,9 @@ from picture_capture.layout_rows_cache import (
     recover_physical_rows_fast,
     write_layout_rows_cache,
 )
-from picture_capture.layout_transform import LayoutTransform
+from picture_capture.geometry.layout_transform import LayoutTransform
 from picture_capture.models import AppSettings
-from picture_capture.project_storage import ensure_project_storage
+from picture_capture.persistence.project_storage import ensure_project_storage
 
 
 def _physical_layout(size=(200, 200)):
@@ -104,8 +104,8 @@ def test_static_capture_publisher_uses_explicit_context_settings(tmp_path):
 
 
 def test_layout_core_cache_hit_still_publishes_capture(monkeypatch):
-    from picture_capture import layout_core_understanding as core
-    from picture_capture import layout_rows_cache as rows
+    from picture_capture.layout import core_understanding as core
+    from picture_capture.layout import rows_cache as rows
 
     image = Image.new("RGB", (16, 16), "white")
     settings = AppSettings()
@@ -167,15 +167,15 @@ def test_fast_recovery_source_cannot_call_full_layout_or_semantic_evidence():
 
 
 def test_unlined_export_worker_is_static_physical_fast_path_and_pickleable():
-    from picture_capture import unlined_line_export as exporter
-    from picture_capture.unlined_physical_rows_resolver import (
+    from picture_capture.crop import unlined_line_export as exporter
+    from picture_capture.unlined.physical_rows_resolver import (
         resolve_unlined_physical_rows,
     )
 
     job = exporter.export_unlined_page_job
-    assert job.__module__ == "picture_capture.unlined_line_export"
+    assert job.__module__ == "picture_capture.crop.unlined_line_export"
     payload = pickle.dumps(job)
-    assert b"picture_capture.unlined_line_export" in payload
+    assert b"picture_capture.crop.unlined_line_export" in payload
 
     source = inspect.getsource(job)
     assert "resolve_unlined_physical_rows" in source
@@ -207,14 +207,14 @@ def test_gui_and_worker_composition_seed_layout_rows_for_future_qa():
         root / "src" / "picture_capture" / "ui" / "controllers" / "crop.py"
     ).read_text(encoding="utf-8")
     exporter = (
-        root / "src" / "picture_capture" / "unlined_line_export.py"
+        root / "src" / "picture_capture" / "crop/unlined_line_export.py"
     ).read_text(encoding="utf-8")
 
     layout_core = (
-        root / "src" / "picture_capture" / "layout_core_understanding.py"
+        root / "src" / "picture_capture" / "layout/core_understanding.py"
     ).read_text(encoding="utf-8")
     rows = (
-        root / "src" / "picture_capture" / "layout_rows_cache.py"
+        root / "src" / "picture_capture" / "layout/rows_cache.py"
     ).read_text(encoding="utf-8")
 
     assert "install_layout_rows_persistence_runtime()" not in gui

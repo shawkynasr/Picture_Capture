@@ -5,18 +5,18 @@ from pathlib import Path
 from typing import Iterable
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image
 
-from .document_unwarping import unwarp_document_image
+from .preprocess.document_unwarping import unwarp_document_image
 from .image_utils import normalize_page_rgb
-from .layout_detection import (
+from .layout.detection import (
     LayoutEstimate,
     analysis_ink_mask,
     detect_text_polygons,
     infer_layout_from_boxes,
 )
 from .models import AppSettings
-from .orthogonal_dewarp import (
+from .preprocess.orthogonal_dewarp import (
     HORIZONTAL_RULE_MAX_ANGLE_DEG,
     HORIZONTAL_RULE_MAX_RESIDUAL_MIN_PX,
     HORIZONTAL_RULE_MAX_RESIDUAL_WIDTH_RATIO,
@@ -32,7 +32,7 @@ from .orthogonal_dewarp import (
     horizontal_rule_metrics,
     transform_polygons_orthogonal,
 )
-from .preprocess_geometry import (
+from .preprocess.geometry import (
     HORIZONTAL_ALIGNMENT_MAX_AFTER_EDGE_DEG,
     HORIZONTAL_ALIGNMENT_MAX_AFTER_TREND_DEG,
     HORIZONTAL_ALIGNMENT_MAX_EDGE_PAIR_DELTA_DEG,
@@ -60,7 +60,7 @@ from .preprocess_geometry import (
     perspective_from_quad,
     transform_polygons_homography,
 )
-from .text_line_geometry import (
+from .preprocess.text_line_geometry import (
     SEPARATOR_CURVATURE_SCORE_MIN,
     SEPARATOR_CURVE_SPAN_MIN,
     SEPARATOR_CURVE_WIDTH_RATIO_THRESHOLD,
@@ -71,15 +71,15 @@ from .text_line_geometry import (
     analyze_text_line_geometry,
     separator_track_points,
 )
-from .project_storage import image_preprocess_output_root
-from .image_preprocessing_models import (
+from .persistence.project_storage import image_preprocess_output_root
+from .preprocess.models import (
     DEFAULT_SAFETY_MARGIN_PX,
     PREPROCESS_FORMAT,
     PREPROCESS_FORMAT_VERSION,
     OutputCanvasInfo,
     PreprocessAnalysis,
 )
-from .image_preprocessing_constants import (
+from .preprocess.constants import (
     AUTO_HOMOGRAPHY_ANISOTROPY_P95_MAX,
     AUTO_HOMOGRAPHY_AREA_SCALE_SPAN_MAX,
     AUTO_HOMOGRAPHY_HORIZONTAL_SCALE_SPAN_MAX,
@@ -98,11 +98,11 @@ from .image_preprocessing_constants import (
     ORTHOGONAL_VERTICAL_MAX_SPAN_WIDTH_RATIO,
     POST_PERSPECTIVE_REDETECT_MIN_BOXES,
 )
-from .image_preprocessing_canvas import (
+from .preprocess.canvas import (
     _normalize_canvas_alignment,
     output_canvas_info,
 )
-from .image_preprocessing_persistence import (
+from .preprocess.persistence import (
     MANUAL_GEOMETRY_FORMAT,
     MANUAL_GEOMETRY_VERSION,
     clear_manual_perspective_quad,
@@ -113,644 +113,90 @@ from .image_preprocessing_persistence import (
     save_analysis,
     save_manual_perspective_quad,
 )
-from .image_preprocessing_storage import (
+from .preprocess.storage import (
     preview_output_root,
     processed_output_root,
     promote_processed_pages,
 )
-from .image_preprocessing_reporting import (
+from .preprocess.reporting import (
     _export_diagnostic_json_impl,
     export_summary_csv,
     result_summary,
 )
 
-
-PREVIEW_YELLOW = (255, 225, 110, 94)
-PREVIEW_OUTLINE = (218, 164, 24, 255)
-
-
-def _normalize_half_turn(angle: float) -> float:
-    value = float(angle)
-    while value >= 90.0:
-        value -= 180.0
-    while value < -90.0:
-        value += 180.0
-    return value
-
-
-def _weighted_median(values: list[tuple[float, float]]) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted((float(value), max(0.0, float(weight))) for value, weight in values)
-    total = sum(weight for _value, weight in ordered)
-    if total <= 0:
-        return float(np.median([value for value, _weight in ordered]))
-    halfway = total / 2.0
-    running = 0.0
-    for value, weight in ordered:
-        running += weight
-        if running >= halfway:
-            return value
-    return ordered[-1][0]
+from .preprocess import content_bounds as _content_bounds
+from .preprocess.content_bounds import _smooth_1d
+from .preprocess.deskew import (
+    _normalize_half_turn,
+    _weighted_median,
+    estimate_skew_from_polygons,
+    _paper_fill,
+    deskew_image,
+    _rotate_point_same_canvas,
+    _rotate_polygons_same_canvas,
+    _rotated_text_box,
+    _polygon_boxes,
+    _expand_box_px,
+    _rotate_box_same_canvas,
+)
 
 
-def estimate_skew_from_polygons(
-    polygons: Iterable[np.ndarray], *, writing_mode: str = "horizontal-tb",
-) -> tuple[float, int, float]:
-    """Estimate the small correction angle represented by detected text boxes.
-
-    Angles use Pillow's rotation sign convention: a positive value is the
-    counter-clockwise correction that should be applied to the source image.
-    """
-    vertical = str(writing_mode or "horizontal-tb").startswith("vertical")
-    samples: list[tuple[float, float]] = []
-    for raw in polygons:
-        poly = np.asarray(raw, dtype=float)
-        if poly.ndim != 2 or poly.shape[0] < 3 or poly.shape[1] < 2:
-            continue
-        edges: list[tuple[float, float]] = []
-        for index in range(poly.shape[0]):
-            p0 = poly[index, :2]
-            p1 = poly[(index + 1) % poly.shape[0], :2]
-            dx = float(p1[0] - p0[0])
-            dy = float(p1[1] - p0[1])
-            length = math.hypot(dx, dy)
-            if length < 6.0:
-                continue
-            angle = _normalize_half_turn(math.degrees(math.atan2(dy, dx)))
-            deviation = _normalize_half_turn(angle - 90.0) if vertical else angle
-            if abs(deviation) <= 20.0:
-                edges.append((deviation, length))
-        if not edges:
-            continue
-        # Two long parallel sides carry most of the orientation information and
-        # avoid over-weighting irregular multi-point detector polygons.
-        for deviation, length in sorted(edges, key=lambda item: item[1], reverse=True)[:2]:
-            samples.append((deviation, length))
-
-    if not samples:
-        return 0.0, 0, 0.0
-    center = _weighted_median(samples)
-    mad = _weighted_median([(abs(value - center), weight) for value, weight in samples])
-    kept = [(value, weight) for value, weight in samples if abs(value - center) <= max(0.35, mad * 3.5)]
-    if len(kept) >= 4:
-        center = _weighted_median(kept)
-        mad = _weighted_median([(abs(value - center), weight) for value, weight in kept])
-        samples = kept
-    return float(center), len(samples), float(mad)
+from .preprocess import orthogonal_policy as _orthogonal_policy
+from .preprocess import replay as _geometry_replay
+from .preprocess.orthogonal_policy import (
+    _absolute_horizontal_quality,
+    _separator_vertical_span,
+    _orthogonal_safe_gain_cap,
+    _orthogonal_step_payload,
+    _orthogonal_estimate_from_step,
+)
 
 
-def _smooth_1d(values: np.ndarray, width: int) -> np.ndarray:
-    width = max(1, int(width))
-    if width <= 1:
-        return values.astype(float, copy=False)
-    kernel = np.ones(width, dtype=float) / float(width)
-    return np.convolve(values.astype(float, copy=False), kernel, mode="same")
+
+from .preprocess import geometry_stages as _geometry_stages
+from .preprocess import perspective_stages as _perspective_stages
+from .preprocess import orthogonal_pipeline as _orthogonal_pipeline
+from .preprocess import pixel_row_policy as _pixel_row_policy
+from .preprocess import projective_selection as _projective_selection
+from .preprocess import finalization as _finalization
+from .preprocess import source_evidence as _source_evidence
+from .preprocess import rendering as _rendering
+from .preprocess.rendering import PREVIEW_YELLOW, PREVIEW_OUTLINE
 
 
 def _projection_content_box(image: Image.Image, settings: AppSettings) -> tuple[int, int, int, int]:
-    """Find a conservative nonblank content envelope without OCR recognition."""
-    source = normalize_page_rgb(image)
-    scale = min(1.0, 1800.0 / max(1, max(source.size)))
-    work = source.resize(
-        (max(1, round(source.width * scale)), max(1, round(source.height * scale))),
-        Image.Resampling.BILINEAR,
-    ) if scale < 1.0 else source
-    gray = np.asarray(ImageOps.grayscale(work), dtype=np.uint8)
-    ink = analysis_ink_mask(gray, settings).copy()
-    h, w = ink.shape
-
-    # Scanner shadows and cut marks commonly live on the physical edge.  Ignore
-    # only a very narrow rim; meaningful page content is recovered below by the
-    # Paddle text envelope and the user-facing safety margin.
-    mx = max(1, round(w * 0.005))
-    my = max(1, round(h * 0.005))
-    ink[:my, :] = False
-    ink[-my:, :] = False
-    ink[:, :mx] = False
-    ink[:, -mx:] = False
-
-    rows = _smooth_1d(ink.mean(axis=1), max(3, round(h * 0.0015)))
-    cols = _smooth_1d(ink.mean(axis=0), max(3, round(w * 0.0025)))
-    positive_rows = rows[rows > 0]
-    positive_cols = cols[cols > 0]
-    row_floor = (
-        max(0.0015, float(np.percentile(positive_rows, 15)) * 0.35)
-        if positive_rows.size else 0.0015
+    return _content_bounds._projection_content_box(
+        image, settings, ink_mask_builder=analysis_ink_mask,
     )
-    col_floor = (
-        max(0.0015, float(np.percentile(positive_cols, 15)) * 0.35)
-        if positive_cols.size else 0.0015
-    )
-    active_y = np.flatnonzero(rows > row_floor)
-    active_x = np.flatnonzero(cols > col_floor)
-    if not active_y.size or not active_x.size:
-        raise RuntimeError("未检测到足够的页面墨迹，无法估计保留区域。")
-
-    back = 1.0 / max(scale, 1e-9)
-    return (
-        max(0, round(int(active_x[0]) * back)),
-        max(0, round(int(active_y[0]) * back)),
-        min(source.width, round(int(active_x[-1] + 1) * back)),
-        min(source.height, round(int(active_y[-1] + 1) * back)),
-    )
-
-
-def _paper_fill(image: Image.Image) -> tuple[int, int, int]:
-    source = normalize_page_rgb(image)
-    w, h = source.size
-    pw = max(1, round(w * 0.04))
-    ph = max(1, round(h * 0.04))
-    samples = [
-        np.asarray(source.crop((0, 0, pw, ph)), dtype=np.uint8).reshape(-1, 3),
-        np.asarray(source.crop((max(0, w - pw), 0, w, ph)), dtype=np.uint8).reshape(-1, 3),
-        np.asarray(source.crop((0, max(0, h - ph), pw, h)), dtype=np.uint8).reshape(-1, 3),
-        np.asarray(source.crop((max(0, w - pw), max(0, h - ph), w, h)), dtype=np.uint8).reshape(-1, 3),
-    ]
-    pixels = np.concatenate(samples, axis=0)
-    median = np.median(pixels, axis=0)
-    return tuple(int(round(value)) for value in median[:3])
-
-
-def deskew_image(image: Image.Image, correction_angle_deg: float) -> Image.Image:
-    source = normalize_page_rgb(image)
-    angle = float(correction_angle_deg)
-    if abs(angle) < 1e-6:
-        return source.copy()
-    return source.rotate(
-        angle,
-        resample=Image.Resampling.BICUBIC,
-        expand=False,
-        fillcolor=_paper_fill(source),
-    )
-
-
-def _rotate_point_same_canvas(
-    x: float, y: float, width: int, height: int, angle_deg: float,
-) -> tuple[float, float]:
-    """Map a source point through Pillow-style positive CCW rotation, expand=False."""
-    if abs(float(angle_deg)) < 1e-9:
-        return float(x), float(y)
-    cx = (float(width) - 1.0) / 2.0
-    cy = (float(height) - 1.0) / 2.0
-    dx = float(x) - cx
-    dy = float(y) - cy
-    radians = math.radians(float(angle_deg))
-    cos_a = math.cos(radians)
-    sin_a = math.sin(radians)
-    return (
-        cx + dx * cos_a + dy * sin_a,
-        cy - dx * sin_a + dy * cos_a,
-    )
-
-
-def _rotate_polygons_same_canvas(
-    polygons: Iterable[np.ndarray],
-    width: int,
-    height: int,
-    angle_deg: float,
-) -> list[np.ndarray]:
-    rotated: list[np.ndarray] = []
-    for raw in polygons:
-        poly = np.asarray(raw, dtype=float)
-        if poly.ndim != 2 or poly.shape[0] < 3 or poly.shape[1] < 2:
-            continue
-        points = [
-            _rotate_point_same_canvas(
-                float(x), float(y), width, height, angle_deg,
-            )
-            for x, y in poly[:, :2]
-        ]
-        rotated.append(np.asarray(points, dtype=float))
-    return rotated
-
-
-def _rotated_text_box(
-    polygons: Iterable[np.ndarray], width: int, height: int, angle_deg: float,
-) -> tuple[int, int, int, int] | None:
-    points: list[tuple[float, float]] = []
-    for raw in polygons:
-        poly = np.asarray(raw, dtype=float)
-        if poly.ndim != 2 or poly.shape[0] < 3 or poly.shape[1] < 2:
-            continue
-        xs = poly[:, 0]
-        ys = poly[:, 1]
-        if float(xs.max() - xs.min()) < 3.0 or float(ys.max() - ys.min()) < 3.0:
-            continue
-        for x, y in poly[:, :2]:
-            points.append(_rotate_point_same_canvas(float(x), float(y), width, height, angle_deg))
-    if not points:
-        return None
-    xs = [point[0] for point in points]
-    ys = [point[1] for point in points]
-    return (
-        max(0, min(width - 1, math.floor(min(xs)))),
-        max(0, min(height - 1, math.floor(min(ys)))),
-        max(1, min(width, math.ceil(max(xs)) + 1)),
-        max(1, min(height, math.ceil(max(ys)) + 1)),
-    )
-
-
-def _polygon_boxes(
-    polygons: Iterable[np.ndarray], width: int, height: int,
-) -> list[tuple[int, int, int, int]]:
-    boxes: list[tuple[int, int, int, int]] = []
-    for raw in polygons:
-        poly = np.asarray(raw, dtype=float)
-        if poly.ndim != 2 or poly.shape[0] < 3 or poly.shape[1] < 2:
-            continue
-        x0 = max(0, min(width - 1, math.floor(float(poly[:, 0].min()))))
-        y0 = max(0, min(height - 1, math.floor(float(poly[:, 1].min()))))
-        x1 = max(1, min(width, math.ceil(float(poly[:, 0].max())) + 1))
-        y1 = max(1, min(height, math.ceil(float(poly[:, 1].max())) + 1))
-        if x1 - x0 >= 3 and y1 - y0 >= 3:
-            boxes.append((x0, y0, x1, y1))
-    return boxes
 
 
 def _layout_content_box_from_polygons(
-    polygons: Iterable[np.ndarray],
-    width: int,
-    height: int,
-    settings: AppSettings,
+    polygons: Iterable[np.ndarray], width: int, height: int, settings: AppSettings,
 ) -> tuple[tuple[int, int, int, int], LayoutEstimate]:
-    """Derive the retained content frame from dictionary layout, not page ink.
-
-    Horizontal bounds deliberately follow the same parameters exposed by
-    automatic layout detection:
-      first column left -> final column right.
-    Vertical bounds retain the running header / page text above the body and end
-    at the detected body bottom. Scanner specks outside the column span therefore
-    cannot enlarge the normal crop.
-    """
-    boxes = _polygon_boxes(polygons, width, height)
-    if len(boxes) < 4:
-        raise RuntimeError("Paddle文本框过少，无法建立版面保留范围")
-
-    estimate = infer_layout_from_boxes(
-        boxes,
-        (width, height),
-        display_scale=1.0,
-        ink_mask=None,
-        columns_policy=settings.layout_columns_policy,
-        fixed_columns=settings.columns,
-        column_separator_mode=settings.layout_column_separator_mode,
-    )
-    starts = tuple(int(value) for value in estimate.column_starts)
-    left = (
-        max(0, min(width - 1, starts[0]))
-        if starts else max(0, min(width - 1, int(estimate.manual_x)))
-    )
-    last_start = (
-        starts[-1]
-        if starts
-        else left
-        + max(0, int(estimate.columns) - 1)
-        * (max(1, int(estimate.column_width)) + max(0, int(estimate.gutter)))
-    )
-
-    # Preprocessing uses the column-specific outer edge retained by automatic
-    # layout detection, not the median column width used by drawing/layout logic.
-    # This keeps the final crop tied to the actual last occupied column.
-    rights = tuple(int(value) for value in estimate.column_rights)
-    if rights and len(rights) == len(starts):
-        right = rights[-1]
-    else:
-        right = int(last_start) + max(1, int(estimate.column_width))
-    right = max(int(last_start) + 1, min(width, right))
-
-    heights = [box[3] - box[1] for box in boxes]
-    median_h = max(4.0, float(np.median(heights)))
-    filtered = [
-        box for box in boxes
-        if box[3] - box[1] >= max(3.0, median_h * 0.40)
-        and box[2] - box[0] <= width * 0.92
-    ] or boxes
-
-    # Reuse the detector population but estimate the header top independently
-    # from body start_y. Only text spatially associated with the detected page
-    # layout is eligible, so edge/binding artifacts do not define Y either.
-    horizontal_pad = max(8, round(max(estimate.character_height, estimate.column_width * 0.08)))
-    upper_limit = int(estimate.start_y) + max(8, round(estimate.character_height * 1.5))
-    header_tops = [
-        box[1]
-        for box in filtered
-        if box[1] <= upper_limit
-        and left - horizontal_pad <= (box[0] + box[2]) / 2.0 <= right + horizontal_pad
-    ]
-    header_top = (
-        int(min(header_tops))
-        if header_tops else max(0, int(estimate.start_y))
-    )
-    body_bottom = max(header_top + 1, min(height, int(estimate.bottom_y)))
-    return (left, max(0, header_top), right, body_bottom), estimate
-
-
-def _expand_box_px(
-    box: tuple[int, int, int, int],
-    width: int,
-    height: int,
-    safety_margin_px: int,
-) -> tuple[int, int, int, int]:
-    margin = max(0, min(1000, int(safety_margin_px)))
-    x0, y0, x1, y1 = box
-    return (
-        max(0, x0 - margin),
-        max(0, y0 - margin),
-        min(width, x1 + margin),
-        min(height, y1 + margin),
-    )
-
-
-def _rotate_box_same_canvas(
-    box: tuple[int, int, int, int],
-    width: int,
-    height: int,
-    angle_deg: float,
-) -> tuple[int, int, int, int]:
-    x0, y0, x1, y1 = box
-    points = [
-        _rotate_point_same_canvas(x0, y0, width, height, angle_deg),
-        _rotate_point_same_canvas(x1, y0, width, height, angle_deg),
-        _rotate_point_same_canvas(x1, y1, width, height, angle_deg),
-        _rotate_point_same_canvas(x0, y1, width, height, angle_deg),
-    ]
-    xs = [point[0] for point in points]
-    ys = [point[1] for point in points]
-    return (
-        max(0, min(width - 1, math.floor(min(xs)))),
-        max(0, min(height - 1, math.floor(min(ys)))),
-        max(1, min(width, math.ceil(max(xs)))),
-        max(1, min(height, math.ceil(max(ys)))),
+    return _content_bounds._layout_content_box_from_polygons(
+        polygons, width, height, settings, layout_estimator=infer_layout_from_boxes,
     )
 
 
 def _projection_skew_fallback(
     image: Image.Image, settings: AppSettings, *, writing_mode: str,
 ) -> float:
-    """Slow but dependency-free skew fallback used only when Paddle gives no boxes."""
-    source = normalize_page_rgb(image)
-    scale = min(1.0, 1000.0 / max(1, max(source.size)))
-    work = source.resize(
-        (max(1, round(source.width * scale)), max(1, round(source.height * scale))),
-        Image.Resampling.BILINEAR,
-    ) if scale < 1.0 else source
-    gray = np.asarray(ImageOps.grayscale(work), dtype=np.uint8)
-    ink = analysis_ink_mask(gray, settings).astype(np.uint8) * 255
-    mask = Image.fromarray(ink, mode="L")
-    vertical = str(writing_mode or "horizontal-tb").startswith("vertical")
-
-    def score(angle: float) -> float:
-        rotated = mask.rotate(
-            angle, resample=Image.Resampling.NEAREST, expand=False, fillcolor=0
-        )
-        array = np.asarray(rotated, dtype=np.float32) / 255.0
-        projection = array.sum(axis=0 if vertical else 1)
-        return float(np.square(np.diff(projection)).sum())
-
-    coarse = [step * 0.25 for step in range(-10, 11)]
-    coarse_scores = [score(angle) for angle in coarse]
-    best = coarse[int(np.argmax(coarse_scores))]
-    fine = [best - 0.25 + step * 0.05 for step in range(11)]
-    fine_scores = [score(angle) for angle in fine]
-    return float(fine[int(np.argmax(fine_scores))])
-
-
-def _absolute_horizontal_quality(audit) -> tuple[str, float]:
-    """Return an absolute final-output horizontality verdict and score.
-
-    A line is accepted only when both polygon boundaries are level and mutually
-    parallel, while page and per-column row directions are also level. This
-    deliberately does not use the before/after improvement verdict because a
-    final self-audit has no transform delta.
-    """
-    worst_column_trend = max(
-        [abs(float(getattr(audit, "after_trend_deg", 0.0)))]
-        + [
-            abs(float(value))
-            for value in getattr(audit, "after_column_trends_deg", ())
-        ]
-    )
-    score = max(
-        abs(float(getattr(audit, "after_trend_deg", 0.0)))
-        / max(1e-6, HORIZONTAL_ALIGNMENT_MAX_AFTER_TREND_DEG),
-        worst_column_trend
-        / max(1e-6, HORIZONTAL_ALIGNMENT_MAX_AFTER_TREND_DEG),
-        float(getattr(audit, "after_worst_region_deg", 0.0))
-        / max(1e-6, HORIZONTAL_ALIGNMENT_MAX_AFTER_EDGE_DEG),
-        float(getattr(audit, "after_worst_edge_deg", 0.0))
-        / max(1e-6, HORIZONTAL_ALIGNMENT_MAX_AFTER_EDGE_DEG),
-        float(getattr(audit, "after_worst_tail_p90_abs_deg", 0.0))
-        / max(1e-6, HORIZONTAL_ALIGNMENT_MAX_TAIL_DEG),
-        float(getattr(audit, "after_edge_pair_delta_p90_deg", 0.0))
-        / max(1e-6, HORIZONTAL_ALIGNMENT_MAX_EDGE_PAIR_DELTA_DEG),
-    )
-    if (
-        int(getattr(audit, "row_count", 0)) < HORIZONTAL_VP_MIN_ROWS
-        or int(getattr(audit, "valid_column_count", 0)) < 1
-        or int(getattr(audit, "edge_pair_count", 0)) < HORIZONTAL_VP_MIN_ROWS
-    ):
-        return "insufficient", float(score)
-
-    passed = bool(
-        abs(float(getattr(audit, "after_trend_deg", 0.0)))
-        <= HORIZONTAL_ALIGNMENT_MAX_AFTER_TREND_DEG
-        and worst_column_trend <= HORIZONTAL_ALIGNMENT_MAX_AFTER_TREND_DEG
-        and float(getattr(audit, "after_worst_region_deg", 0.0))
-        <= HORIZONTAL_ALIGNMENT_MAX_AFTER_EDGE_DEG
-        and float(getattr(audit, "after_top_edge_p90_abs_deg", 0.0))
-        <= HORIZONTAL_ALIGNMENT_MAX_AFTER_EDGE_DEG
-        and float(getattr(audit, "after_bottom_edge_p90_abs_deg", 0.0))
-        <= HORIZONTAL_ALIGNMENT_MAX_AFTER_EDGE_DEG
-        and float(getattr(audit, "after_worst_tail_p90_abs_deg", 0.0))
-        <= HORIZONTAL_ALIGNMENT_MAX_TAIL_DEG
-        and float(getattr(audit, "after_edge_pair_delta_p90_deg", 0.0))
-        <= HORIZONTAL_ALIGNMENT_MAX_EDGE_PAIR_DELTA_DEG
-    )
-    return ("passed" if passed else "failed"), float(score)
-
-
-def _separator_vertical_span(
-    points: Iterable[tuple[float, float]],
-) -> tuple[int, float]:
-    """Return robust X spread of a physical vertical separator track."""
-    values = np.asarray(
-        [float(x) for _y, x in points],
-        dtype=float,
-    )
-    if values.size < 7:
-        return int(values.size), 0.0
-    return (
-        int(values.size),
-        float(np.percentile(values, 90) - np.percentile(values, 10)),
-    )
-
-
-def _orthogonal_safe_gain_cap(
-    estimate: OrthogonalWarpEstimate,
-) -> float:
-    """Return the largest row gain allowed by the local scale safety budget."""
-    deviation = max(0.0, float(estimate.max_scale_deviation))
-    if deviation <= 1e-9:
-        return float(max(ORTHOGONAL_AUTO_GAINS))
-    return max(
-        0.0,
-        min(
-            float(max(ORTHOGONAL_AUTO_GAINS)),
-            ORTHOGONAL_WARP_MAX_SCALE_DEVIATION
-            * ORTHOGONAL_SCALE_SAFETY_FRACTION
-            / deviation,
-        ),
+    return _content_bounds._projection_skew_fallback(
+        image, settings, writing_mode=writing_mode, ink_mask_builder=analysis_ink_mask,
     )
 
 
 def _choose_orthogonal_candidate(
-    polygons: Iterable[np.ndarray],
-    estimate: OrthogonalWarpEstimate,
-    size: tuple[int, int],
-    settings: AppSettings,
-    *,
-    max_gain: float | None = None,
-) -> tuple[
-    float,
-    list[np.ndarray],
-    str,
-    float,
-    float,
-]:
-    """Select the mildest row-warp gain that best straightens current rows."""
-    source_polygons = [np.asarray(poly, dtype=float) for poly in polygons]
-    before_audit = audit_horizontal_alignment(
-        source_polygons,
-        source_polygons,
-        size=size,
-        settings=settings,
+    polygons: Iterable[np.ndarray], estimate: OrthogonalWarpEstimate,
+    size: tuple[int, int], settings: AppSettings, *, max_gain: float | None = None,
+) -> tuple[float, list[np.ndarray], str, float, float]:
+    return _orthogonal_policy._choose_orthogonal_candidate(
+        polygons, estimate, size, settings, max_gain=max_gain,
+        horizontal_auditor=audit_horizontal_alignment,
+        scale_auditor=audit_text_scale_stability,
+        polygon_transformer=transform_polygons_orthogonal,
+        quality_evaluator=_absolute_horizontal_quality,
     )
-    _before_verdict, before_score = _absolute_horizontal_quality(before_audit)
-
-    best_gain = 0.0
-    best_polygons = source_polygons
-    best_verdict = "insufficient"
-    best_score = float("inf")
-    best_objective = float("inf")
-    gain_cap = (
-        float(max_gain)
-        if max_gain is not None
-        else float(max(ORTHOGONAL_AUTO_GAINS))
-    )
-    gain_values = [
-        float(gain)
-        for gain in ORTHOGONAL_AUTO_GAINS
-        if float(gain) <= gain_cap + 1e-9
-    ]
-    if (
-        gain_cap >= ORTHOGONAL_MIN_SAFE_GAIN
-        and all(abs(gain - gain_cap) > 1e-6 for gain in gain_values)
-    ):
-        gain_values.append(float(gain_cap))
-    gain_values = sorted(set(gain_values))
-    for gain in gain_values:
-        mapped = transform_polygons_orthogonal(
-            source_polygons,
-            estimate,
-            row_gain=float(gain),
-            separator_gain=1.0,
-        )
-        scale_audit = audit_text_scale_stability(
-            source_polygons,
-            mapped,
-            size,
-            writing_mode=settings.layout_writing_mode,
-        )
-        if scale_audit.verdict == "worse":
-            continue
-        audit = audit_horizontal_alignment(
-            source_polygons,
-            mapped,
-            size=size,
-            settings=settings,
-        )
-        verdict, score = _absolute_horizontal_quality(audit)
-        # Prefer a true pass. Otherwise minimize the normalized absolute
-        # residual, with a tiny regularizer that avoids over-correction.
-        objective = float(score) + 0.025 * abs(float(gain) - 1.0)
-        if verdict == "passed":
-            objective -= 0.20
-        if objective < best_objective:
-            best_objective = objective
-            best_gain = float(gain)
-            best_polygons = mapped
-            best_verdict = str(verdict)
-            best_score = float(score)
-
-    if not math.isfinite(best_score):
-        return 0.0, source_polygons, "insufficient", before_score, before_score
-    return (
-        best_gain,
-        best_polygons,
-        best_verdict,
-        float(before_score),
-        float(best_score),
-    )
-
-
-def _orthogonal_step_payload(
-    estimate: OrthogonalWarpEstimate,
-    row_gain: float,
-) -> dict[str, object]:
-    """Serialize only the geometry needed to replay one accepted warp pass."""
-    return {
-        "row_gain": float(row_gain),
-        "reference_x": float(estimate.reference_x),
-        "y_knots": [float(v) for v in estimate.y_knots],
-        "angle_knots_deg": [float(v) for v in estimate.angle_knots_deg],
-        "x_knots": [float(v) for v in estimate.x_knots],
-        "row_grid_rows": int(estimate.row_grid_rows),
-        "row_grid_cols": int(estimate.row_grid_cols),
-        "row_angle_grid_deg": [
-            float(v) for v in estimate.row_angle_grid_deg
-        ],
-        "row_displacement_grid_px": [
-            float(v) for v in estimate.row_displacement_grid_px
-        ],
-        "separator_y_knots": [
-            float(v) for v in estimate.separator_y_knots
-        ],
-        "separator_shift_knots_px": [
-            float(v) for v in estimate.separator_shift_knots_px
-        ],
-    }
-
-
-def _orthogonal_estimate_from_step(
-    payload: dict[str, object],
-) -> tuple[OrthogonalWarpEstimate, float]:
-    estimate = OrthogonalWarpEstimate(
-        y_knots=tuple(float(v) for v in payload.get("y_knots", ())),
-        angle_knots_deg=tuple(
-            float(v) for v in payload.get("angle_knots_deg", ())
-        ),
-        x_knots=tuple(float(v) for v in payload.get("x_knots", ())),
-        row_grid_rows=max(0, int(payload.get("row_grid_rows", 0) or 0)),
-        row_grid_cols=max(0, int(payload.get("row_grid_cols", 0) or 0)),
-        row_angle_grid_deg=tuple(
-            float(v) for v in payload.get("row_angle_grid_deg", ())
-        ),
-        row_displacement_grid_px=tuple(
-            float(v)
-            for v in payload.get("row_displacement_grid_px", ())
-        ),
-        separator_y_knots=tuple(
-            float(v) for v in payload.get("separator_y_knots", ())
-        ),
-        separator_shift_knots_px=tuple(
-            float(v)
-            for v in payload.get("separator_shift_knots_px", ())
-        ),
-        reference_x=float(payload.get("reference_x", 0.0) or 0.0),
-        active=True,
-    )
-    return estimate, max(0.0, float(payload.get("row_gain", 1.0) or 1.0))
 
 
 def _normalize_geometry_mode(value: str | None) -> str:
@@ -769,64 +215,20 @@ def _normalize_geometry_mode(value: str | None) -> str:
 
 
 def geometry_corrected_image(
-    image: Image.Image,
-    analysis: PreprocessAnalysis,
+    image: Image.Image, analysis: PreprocessAnalysis,
 ) -> Image.Image:
     """Apply the saved geometric correction without cropping.
 
     Export/preview reuse the exact analysis transform; they do not run Paddle
     again, so a reviewed result remains deterministic.
     """
-    corrected = deskew_image(image, analysis.applied_angle_deg)
-    if analysis.perspective_matrix is not None:
-        corrected = apply_homography_image(
-            corrected, analysis.perspective_matrix,
-        )
-    if analysis.geometry_mode == "uvdoc":
-        corrected = unwarp_document_image(corrected)
-    if analysis.orthogonal_applied and analysis.orthogonal_steps:
-        for step_payload in analysis.orthogonal_steps:
-            estimate, row_gain = _orthogonal_estimate_from_step(
-                dict(step_payload)
-            )
-            corrected = apply_orthogonal_warp_image(
-                corrected,
-                estimate,
-                row_gain=row_gain,
-                separator_gain=1.0,
-            )
-    elif (
-        analysis.orthogonal_applied
-        and analysis.orthogonal_y_knots
-        and analysis.orthogonal_angle_knots_deg
-    ):
-        # Compatibility fallback for pre-v22 in-memory objects.
-        estimate = OrthogonalWarpEstimate(
-            y_knots=tuple(analysis.orthogonal_y_knots),
-            angle_knots_deg=tuple(analysis.orthogonal_angle_knots_deg),
-            x_knots=tuple(analysis.orthogonal_x_knots),
-            row_grid_rows=int(analysis.orthogonal_row_grid_rows),
-            row_grid_cols=int(analysis.orthogonal_row_grid_cols),
-            row_angle_grid_deg=tuple(
-                analysis.orthogonal_row_angle_grid_deg
-            ),
-            row_displacement_grid_px=tuple(
-                analysis.orthogonal_row_displacement_grid_px
-            ),
-            separator_y_knots=tuple(analysis.orthogonal_separator_y_knots),
-            separator_shift_knots_px=tuple(
-                analysis.orthogonal_separator_shift_knots_px
-            ),
-            reference_x=float(analysis.orthogonal_reference_x),
-            active=True,
-        )
-        corrected = apply_orthogonal_warp_image(
-            corrected,
-            estimate,
-            row_gain=float(analysis.orthogonal_row_gain),
-            separator_gain=1.0,
-        )
-    return corrected
+    return _geometry_replay.geometry_corrected_image(
+        image, analysis, deskewer=deskew_image,
+        homography_warper=apply_homography_image,
+        document_unwarper=unwarp_document_image,
+        orthogonal_warper=apply_orthogonal_warp_image,
+        step_decoder=_orthogonal_estimate_from_step,
+    )
 
 
 def analyze_preprocess_page(
@@ -846,134 +248,35 @@ def analyze_preprocess_page(
         if manual_perspective_quad is not None and len(manual_perspective_quad) == 8
         else None
     )
-    warnings: list[str] = []
-    polygons: list[np.ndarray] = []
-    method_parts = ["paddle_layout_roi"]
-    layout_source_boxes = 0
-
-    try:
-        polygons = detect_text_polygons(source, settings)
-        if len(polygons) < 4:
-            raise RuntimeError("Paddle文本框过少")
-    except Exception as exc:
-        polygons = []
-        method_parts = ["projection_fallback"]
-        warnings.append(f"版面结构检测不可用，裁边已使用投影回退：{exc}")
-
-    line_geometry = TextLineGeometryAnalysis()
-    if polygons:
-        try:
-            line_geometry = analyze_text_line_geometry(
-                source, polygons, settings,
-            )
-            method_parts.append("line_geometry")
-            if (
-                line_geometry.recommendation == "uvdoc_review"
-                and requested_geometry_mode not in {"auto", "uvdoc"}
-            ):
-                warnings.append(
-                    "检测到可靠的平滑非线性弯曲；当前模式不会自动执行"
-                    "正交网格展平，可改用自动模式或手动UVDoc复核。"
-                )
-            elif line_geometry.recommendation == "manual_review":
-                if (
-                    line_geometry.separator_found
-                    and line_geometry.separator_residual_px
-                    < max(3.0, width * 0.0015)
-                ):
-                    warnings.append(
-                        "文本行方向存在局部不一致，但长直分隔线保持笔直；"
-                        "更可能是版式/OCR波动，不自动做非线性矫正。"
-                    )
-                else:
-                    warnings.append(
-                        "文本行方向存在不一致，当前证据不足以支持非线性矫正。"
-                    )
-            separator_curve_threshold = max(
-                3.0, width * SEPARATOR_CURVE_WIDTH_RATIO_THRESHOLD
-            )
-            if (
-                line_geometry.separator_found
-                and line_geometry.separator_residual_px
-                >= separator_curve_threshold * 1.5
-                and not line_geometry.separator_curve_reliable
-            ):
-                warnings.append(
-                    "实体长线候选残差较大，但轨迹连续性或曲率一致性不足；"
-                    "该候选不作为 UVDoc 非线性形变证据。"
-                )
-        except Exception as exc:
-            warnings.append(f"文本行几何分析不可用：{exc}")
-
-    ocr_correction, angle_samples, angle_mad = estimate_skew_from_polygons(
-        polygons, writing_mode=settings.layout_writing_mode,
+    evidence = _source_evidence.collect_source_geometry_evidence(
+        source, settings,
+        requested_geometry_mode=requested_geometry_mode,
+        auto_deskew=auto_deskew,
+        text_detector=detect_text_polygons,
+        line_analyzer=analyze_text_line_geometry,
+        line_geometry_factory=TextLineGeometryAnalysis,
+        skew_estimator=estimate_skew_from_polygons,
+        projection_estimator=_projection_skew_fallback,
+        rule_metrics=horizontal_rule_metrics,
+        separator_curve_width_ratio=SEPARATOR_CURVE_WIDTH_RATIO_THRESHOLD,
+        header_residual_min_px=HORIZONTAL_RULE_MAX_RESIDUAL_MIN_PX,
+        header_residual_width_ratio=HORIZONTAL_RULE_MAX_RESIDUAL_WIDTH_RATIO,
+        max_auto_deskew_deg=DEFAULT_MAX_AUTO_DESKEW_DEG,
+        deskew_dead_zone_deg=DEFAULT_DESKEW_DEAD_ZONE_DEG,
     )
-    if angle_samples < 4:
-        if method_parts[0] != "projection_fallback":
-            method_parts.append("projection_angle")
-        try:
-            ocr_correction = _projection_skew_fallback(
-                source, settings, writing_mode=settings.layout_writing_mode,
-            )
-            warnings.append("文本框角度样本较少，倾斜角由投影法补充估计。")
-        except Exception as exc:
-            ocr_correction = 0.0
-            warnings.append(f"倾斜角回退估计失败：{exc}")
-
-    correction = float(ocr_correction)
-    deskew_anchor_source = "ocr"
-    source_header_rule_point_count = 0
-    source_header_rule_angle_deg = 0.0
-    source_header_rule_residual_px = 0.0
-    if (
-        polygons
-        and not str(settings.layout_writing_mode or "horizontal-tb").startswith(
-            "vertical"
-        )
-    ):
-        try:
-            (
-                source_header_rule_point_count,
-                source_header_rule_angle_deg,
-                source_header_rule_residual_px,
-                _source_header_rule_y,
-            ) = horizontal_rule_metrics(source, polygons, settings)
-            header_residual_limit = max(
-                HORIZONTAL_RULE_MAX_RESIDUAL_MIN_PX,
-                width * HORIZONTAL_RULE_MAX_RESIDUAL_WIDTH_RATIO,
-            )
-            header_anchor_reliable = bool(
-                source_header_rule_point_count >= 7
-                and abs(float(source_header_rule_angle_deg))
-                <= DEFAULT_MAX_AUTO_DESKEW_DEG
-                and float(source_header_rule_residual_px)
-                <= header_residual_limit
-            )
-            if header_anchor_reliable:
-                correction = float(source_header_rule_angle_deg)
-                deskew_anchor_source = "header_rule"
-                method_parts.append("header_rule_deskew")
-                if abs(float(ocr_correction) - correction) >= 0.12:
-                    warnings.append(
-                        "正文OCR平均倾角与页眉实体横线不一致："
-                        f"OCR {float(ocr_correction):+.2f}°，"
-                        f"页眉 {correction:+.2f}°；"
-                        "全局旋转采用实体横线，正文残差交由局部像素场矫正。"
-                    )
-        except Exception as exc:
-            warnings.append(f"页眉实体横线全局锚定不可用：{exc}")
-
-    if abs(correction) < DEFAULT_DESKEW_DEAD_ZONE_DEG:
-        applied = 0.0
-    elif abs(correction) <= DEFAULT_MAX_AUTO_DESKEW_DEG and auto_deskew:
-        applied = float(correction)
-    else:
-        applied = 0.0
-        if auto_deskew and abs(correction) > DEFAULT_MAX_AUTO_DESKEW_DEG:
-            warnings.append(
-                f"检测倾斜 {correction:+.2f}° 超过自动纠偏上限 "
-                f"{DEFAULT_MAX_AUTO_DESKEW_DEG:.1f}°，未自动旋转。"
-            )
+    warnings = evidence.warnings
+    polygons = evidence.polygons
+    method_parts = evidence.method_parts
+    line_geometry = evidence.line_geometry
+    ocr_correction = evidence.ocr_correction
+    angle_samples = evidence.angle_samples
+    angle_mad = evidence.angle_mad
+    correction = evidence.correction
+    deskew_anchor_source = evidence.deskew_anchor_source
+    source_header_rule_point_count = evidence.source_header_rule_point_count
+    source_header_rule_angle_deg = evidence.source_header_rule_angle_deg
+    source_header_rule_residual_px = evidence.source_header_rule_residual_px
+    applied = evidence.applied
 
     working = deskew_image(source, applied)
     working_polygons = (
@@ -982,234 +285,36 @@ def analyze_preprocess_page(
     )
     actual_geometry_mode = "deskew"
     geometry_strength = 0.0
-    perspective_matrix: tuple[float, ...] | None = None
-    perspective_source_quad: tuple[float, ...] | None = None
-    perspective_target_quad: tuple[float, ...] | None = None
-    perspective_classification = "none"
-    perspective_candidate_source = "none"
-    perspective_horizontal_vanishing_x = 0.0
-    perspective_horizontal_vanishing_y = 0.0
-    perspective_horizontal_row_count = 0
-    perspective_horizontal_column_count = 0
-    perspective_horizontal_vp_column_spread_deg = 0.0
-    perspective_horizontal_strength = 0.0
-    perspective_structural_applied = False
-    perspective_structural_safe = False
-    perspective_row_valid_column_count = 0
-    perspective_row_valid_column_indices: tuple[int, ...] = ()
-    perspective_row_column_row_counts: tuple[int, ...] = ()
-    perspective_row_after_worst_region_deg = 0.0
-    perspective_row_after_worst_column_metric_deg = 0.0
-    perspective_row_after_worst_column_index = -1
-    perspective_row_before_column_top_angles_deg: tuple[float, ...] = ()
-    perspective_row_after_column_top_angles_deg: tuple[float, ...] = ()
-    perspective_row_before_column_middle_angles_deg: tuple[float, ...] = ()
-    perspective_row_after_column_middle_angles_deg: tuple[float, ...] = ()
-    perspective_row_before_column_bottom_angles_deg: tuple[float, ...] = ()
-    perspective_row_after_column_bottom_angles_deg: tuple[float, ...] = ()
-    perspective_row_before_column_trends_deg: tuple[float, ...] = ()
-    perspective_row_after_column_trends_deg: tuple[float, ...] = ()
-    perspective_row_before_top_angle_deg = 0.0
-    perspective_row_after_top_angle_deg = 0.0
-    perspective_row_before_bottom_angle_deg = 0.0
-    perspective_row_after_bottom_angle_deg = 0.0
-    perspective_row_before_trend_deg = 0.0
-    perspective_row_after_trend_deg = 0.0
-    perspective_row_before_metric_deg = 0.0
-    perspective_row_after_metric_deg = 0.0
-    perspective_row_improvement_ratio = 0.0
-    perspective_row_alignment_verdict = "insufficient"
-    perspective_candidate_strength_px = 0.0
-    perspective_left_drift_px = 0.0
-    perspective_right_drift_px = 0.0
-    perspective_common_drift_px = 0.0
-    perspective_width_delta_px = 0.0
-    perspective_width_change_ratio = 0.0
-    perspective_scale_top = 1.0
-    perspective_scale_bottom = 1.0
-    perspective_scale_delta_ratio = 0.0
-    perspective_jacobian_samples = 0
-    perspective_jacobian_horizontal_scale_span_ratio = 0.0
-    perspective_jacobian_vertical_scale_span_ratio = 0.0
-    perspective_jacobian_area_scale_span_ratio = 0.0
-    perspective_jacobian_anisotropy_p95_ratio = 0.0
-    perspective_jacobian_min_determinant = 1.0
-    perspective_text_scale_samples = 0
-    perspective_text_scale_inline_ratio_p05 = 1.0
-    perspective_text_scale_inline_ratio_median = 1.0
-    perspective_text_scale_inline_ratio_p95 = 1.0
-    perspective_text_scale_cross_ratio_p05 = 1.0
-    perspective_text_scale_cross_ratio_median = 1.0
-    perspective_text_scale_cross_ratio_p95 = 1.0
-    perspective_text_scale_inline_ratio_span_ratio = 0.0
-    perspective_text_scale_cross_ratio_span_ratio = 0.0
-    perspective_text_scale_inline_ratio_gradient_ratio = 0.0
-    perspective_text_scale_cross_ratio_gradient_ratio = 0.0
-    perspective_text_scale_anisotropy_p95_ratio = 0.0
-    perspective_text_scale_before_inline_gradient_ratio = 0.0
-    perspective_text_scale_after_inline_gradient_ratio = 0.0
-    perspective_text_scale_before_cross_gradient_ratio = 0.0
-    perspective_text_scale_after_cross_gradient_ratio = 0.0
-    perspective_text_scale_before_score = 0.0
-    perspective_text_scale_after_score = 0.0
-    perspective_text_scale_verdict = "insufficient"
-    perspective_auto_safe = False
+    perspective_state = _perspective_stages.PerspectiveState()
 
-    # A saved manual quadrilateral is expressed in original-source pixels.
-    # Rotate those four handles through the same small-angle correction first,
-    # then rectify before any automatic perspective/dewarp stage.
-    if manual_quad is not None:
-        try:
-            rotated_quad: list[float] = []
-            for index in range(0, 8, 2):
-                x, y = _rotate_point_same_canvas(
-                    manual_quad[index], manual_quad[index + 1],
-                    width, height, applied,
-                )
-                rotated_quad.extend((x, y))
-            manual_estimate = perspective_from_quad(
-                rotated_quad, working.size,
-            )
-            perspective_matrix = manual_estimate.matrix
-            perspective_source_quad = tuple(manual_estimate.source_quad)
-            perspective_target_quad = tuple(manual_estimate.target_quad)
-            perspective_classification = str(manual_estimate.classification)
-            perspective_candidate_source = "manual"
-            perspective_candidate_strength_px = float(manual_estimate.strength_px)
-            perspective_left_drift_px = float(manual_estimate.left_drift_px)
-            perspective_right_drift_px = float(manual_estimate.right_drift_px)
-            perspective_common_drift_px = float(manual_estimate.common_drift_px)
-            perspective_width_delta_px = float(manual_estimate.width_delta_px)
-            perspective_width_change_ratio = float(manual_estimate.width_change_ratio)
-            perspective_scale_top = float(manual_estimate.scale_top)
-            perspective_scale_bottom = float(manual_estimate.scale_bottom)
-            perspective_scale_delta_ratio = float(manual_estimate.scale_delta_ratio)
-            geometry_strength = max(
-                geometry_strength, float(manual_estimate.strength_px)
-            )
-            if working_polygons:
-                manual_candidate_polygons = transform_polygons_homography(
-                    working_polygons, perspective_matrix,
-                )
-                jacobian_audit = audit_homography_distortion(
-                    perspective_matrix,
-                    working.size,
-                    polygons=working_polygons,
-                )
-                text_scale_audit = audit_text_scale_stability(
-                    working_polygons,
-                    manual_candidate_polygons,
-                    working.size,
-                    writing_mode=settings.layout_writing_mode,
-                )
-                row_audit = audit_horizontal_alignment(
-                    working_polygons,
-                    manual_candidate_polygons,
-                    size=working.size,
-                    settings=settings,
-                )
-                perspective_row_before_top_angle_deg = row_audit.before_top_angle_deg
-                perspective_row_after_top_angle_deg = row_audit.after_top_angle_deg
-                perspective_row_before_bottom_angle_deg = row_audit.before_bottom_angle_deg
-                perspective_row_after_bottom_angle_deg = row_audit.after_bottom_angle_deg
-                perspective_row_before_trend_deg = row_audit.before_trend_deg
-                perspective_row_after_trend_deg = row_audit.after_trend_deg
-                perspective_row_before_metric_deg = row_audit.before_metric_deg
-                perspective_row_after_metric_deg = row_audit.after_metric_deg
-                perspective_row_improvement_ratio = row_audit.improvement_ratio
-                perspective_row_alignment_verdict = row_audit.verdict
-                perspective_jacobian_samples = jacobian_audit.sample_count
-                perspective_jacobian_horizontal_scale_span_ratio = (
-                    jacobian_audit.horizontal_scale_span_ratio
-                )
-                perspective_jacobian_vertical_scale_span_ratio = (
-                    jacobian_audit.vertical_scale_span_ratio
-                )
-                perspective_jacobian_area_scale_span_ratio = (
-                    jacobian_audit.area_scale_span_ratio
-                )
-                perspective_jacobian_anisotropy_p95_ratio = (
-                    jacobian_audit.anisotropy_p95_ratio
-                )
-                perspective_jacobian_min_determinant = (
-                    jacobian_audit.min_determinant
-                )
-                perspective_text_scale_samples = text_scale_audit.sample_count
-                perspective_text_scale_inline_ratio_p05 = (
-                    text_scale_audit.inline_ratio_p05
-                )
-                perspective_text_scale_inline_ratio_median = (
-                    text_scale_audit.inline_ratio_median
-                )
-                perspective_text_scale_inline_ratio_p95 = (
-                    text_scale_audit.inline_ratio_p95
-                )
-                perspective_text_scale_cross_ratio_p05 = (
-                    text_scale_audit.cross_ratio_p05
-                )
-                perspective_text_scale_cross_ratio_median = (
-                    text_scale_audit.cross_ratio_median
-                )
-                perspective_text_scale_cross_ratio_p95 = (
-                    text_scale_audit.cross_ratio_p95
-                )
-                perspective_text_scale_inline_ratio_span_ratio = (
-                    text_scale_audit.inline_ratio_span_ratio
-                )
-                perspective_text_scale_cross_ratio_span_ratio = (
-                    text_scale_audit.cross_ratio_span_ratio
-                )
-                perspective_text_scale_inline_ratio_gradient_ratio = (
-                    text_scale_audit.inline_ratio_gradient_ratio
-                )
-                perspective_text_scale_cross_ratio_gradient_ratio = (
-                    text_scale_audit.cross_ratio_gradient_ratio
-                )
-                perspective_text_scale_anisotropy_p95_ratio = (
-                    text_scale_audit.anisotropy_p95_ratio
-                )
-                perspective_text_scale_before_inline_gradient_ratio = (
-                    text_scale_audit.before_inline_gradient_ratio
-                )
-                perspective_text_scale_after_inline_gradient_ratio = (
-                    text_scale_audit.after_inline_gradient_ratio
-                )
-                perspective_text_scale_before_cross_gradient_ratio = (
-                    text_scale_audit.before_cross_gradient_ratio
-                )
-                perspective_text_scale_after_cross_gradient_ratio = (
-                    text_scale_audit.after_cross_gradient_ratio
-                )
-                perspective_text_scale_before_score = text_scale_audit.before_score
-                perspective_text_scale_after_score = text_scale_audit.after_score
-                perspective_text_scale_verdict = text_scale_audit.verdict
-            else:
-                manual_candidate_polygons = []
-            working = apply_homography_image(
-                working, perspective_matrix,
-            )
-            if manual_candidate_polygons:
-                working_polygons = manual_candidate_polygons
-            actual_geometry_mode = "manual_perspective"
-            method_parts.append("manual_perspective")
-        except Exception as exc:
-            warnings.append(f"手动四角透视纠正不可用：{exc}")
+    manual_stage = _perspective_stages.apply_manual_perspective(
+        working, working_polygons, manual_quad,
+        width, height, applied, settings, perspective_state,
+        geometry_strength, method_parts, warnings,
+        point_rotator=_rotate_point_same_canvas,
+        manual_estimator=perspective_from_quad,
+        polygon_transformer=transform_polygons_homography,
+        distortion_auditor=audit_homography_distortion,
+        text_scale_auditor=audit_text_scale_stability,
+        row_auditor=audit_horizontal_alignment,
+        homography_warper=apply_homography_image,
+    )
+    working = manual_stage.image
+    working_polygons = manual_stage.polygons
+    actual_geometry_mode = manual_stage.geometry_mode
+    geometry_strength = manual_stage.geometry_strength
 
-    # UVDoc remains an explicit user-selected fallback for severe document
-    # curvature. Automatic mode no longer runs a neural warp before the
-    # deterministic final straightener: UVDoc is not designed to guarantee
-    # sub-degree row/column orthogonality and can add an unnecessary resample.
+    # Keep explicit neural unwarp separate from the automatic geometry path.
+    uvdoc_stage = _geometry_stages.apply_explicit_uvdoc(
+        working, working_polygons, actual_geometry_mode,
+        requested_geometry_mode=requested_geometry_mode,
+        document_unwarper=unwarp_document_image,
+        warnings=warnings, method_parts=method_parts,
+    )
+    working = uvdoc_stage.image
+    working_polygons = uvdoc_stage.polygons
+    actual_geometry_mode = uvdoc_stage.geometry_mode
     advanced_redetected = False
-    if requested_geometry_mode == "uvdoc":
-        try:
-            working = unwarp_document_image(working)
-            working_polygons = []
-            actual_geometry_mode = "uvdoc"
-            method_parts.append("uvdoc")
-        except Exception as exc:
-            warnings.append(
-                f"Paddle UVDoc 展平不可用，已保留前一步几何结果：{exc}"
-            )
 
     # Advanced projective geometry is staged after the global small-angle
     # correction:
@@ -1225,1722 +330,253 @@ def analyze_preprocess_page(
         and working_polygons
         and requested_geometry_mode in {"auto", "perspective"}
     ):
-        original_projective_polygons = list(working_polygons)
-        perspective_threshold = max(5.0, width * 0.002)
-        line_supports_perspective = bool(
-            line_geometry.recommendation == "perspective"
-            and line_geometry.confidence >= 0.35
-            and not line_geometry.separator_curve_reliable
+        selection = _projective_selection.select_projective_candidate(
+            working_polygons, working.size, settings,
+            source_width=width, line_geometry=line_geometry,
+            requested_geometry_mode=requested_geometry_mode,
+            polygon_transformer=transform_polygons_homography,
+            jacobian_auditor=audit_homography_distortion,
+            scale_auditor=audit_text_scale_stability,
+            row_auditor=audit_horizontal_alignment,
+            structural_estimator=estimate_perspective_from_polygons,
+            horizontal_estimator=estimate_horizontal_perspective_from_polygons,
+            strength_optimizer=optimize_horizontal_perspective_strength,
+            perspective_composer=compose_perspective_estimates,
+            horizontal_scale_span_max=AUTO_HOMOGRAPHY_HORIZONTAL_SCALE_SPAN_MAX,
+            vertical_scale_span_max=AUTO_HOMOGRAPHY_VERTICAL_SCALE_SPAN_MAX,
+            area_scale_span_max=AUTO_HOMOGRAPHY_AREA_SCALE_SPAN_MAX,
+            anisotropy_p95_max=AUTO_HOMOGRAPHY_ANISOTROPY_P95_MAX,
+            horizontal_min_rows=HORIZONTAL_VP_MIN_ROWS,
+            horizontal_min_trend_deg=HORIZONTAL_VP_MIN_TREND_DEG,
+            horizontal_column_spread_max_deg=HORIZONTAL_VP_COLUMN_SPREAD_MAX_DEG,
         )
-
-        def distortion_audit(candidate, *, row_before_polygons=None) -> dict:
-            mapped_polygons = transform_polygons_homography(
-                original_projective_polygons, candidate.matrix,
-            )
-            jacobian = audit_homography_distortion(
-                candidate.matrix,
-                working.size,
-                polygons=original_projective_polygons,
-            )
-            text_scale = audit_text_scale_stability(
-                original_projective_polygons,
-                mapped_polygons,
-                working.size,
-                writing_mode=settings.layout_writing_mode,
-            )
-            row_source = (
-                original_projective_polygons
-                if row_before_polygons is None
-                else row_before_polygons
-            )
-            row_alignment = audit_horizontal_alignment(
-                row_source,
-                mapped_polygons,
-                size=working.size,
-                settings=settings,
-            )
-            jacobian_safe = bool(
-                jacobian.valid
-                and (
-                    jacobian.horizontal_scale_span_ratio
-                    <= AUTO_HOMOGRAPHY_HORIZONTAL_SCALE_SPAN_MAX
-                )
-                and (
-                    jacobian.vertical_scale_span_ratio
-                    <= AUTO_HOMOGRAPHY_VERTICAL_SCALE_SPAN_MAX
-                )
-                and (
-                    jacobian.area_scale_span_ratio
-                    <= AUTO_HOMOGRAPHY_AREA_SCALE_SPAN_MAX
-                )
-                and (
-                    jacobian.anisotropy_p95_ratio
-                    <= AUTO_HOMOGRAPHY_ANISOTROPY_P95_MAX
-                )
-            )
-            text_scale_safe = text_scale.verdict in {"stable", "insufficient"}
-            distortion_cost = (
-                jacobian.anisotropy_p95_ratio
-                + 0.35 * jacobian.horizontal_scale_span_ratio
-                + 0.35 * jacobian.vertical_scale_span_ratio
-                + 0.20 * text_scale.anisotropy_p95_ratio
-            )
-            return {
-                "candidate": candidate,
-                "polygons": mapped_polygons,
-                "jacobian": jacobian,
-                "text_scale": text_scale,
-                "row": row_alignment,
-                "jacobian_safe": jacobian_safe,
-                "text_scale_safe": text_scale_safe,
-                "distortion_safe": bool(jacobian_safe and text_scale_safe),
-                "distortion_cost": float(distortion_cost),
-            }
-
-        structural_candidate = None
-        structural_entry = None
-        try:
-            structural_candidate = estimate_perspective_from_polygons(
-                original_projective_polygons, working.size, settings,
-            )
-            structural_entry = distortion_audit(structural_candidate)
-        except Exception:
-            structural_candidate = None
-            structural_entry = None
-
-        structural_evidence_safe = bool(
-            structural_candidate is not None
-            and float(getattr(structural_candidate, "strength_px", 0.0))
-            >= perspective_threshold
-            and line_supports_perspective
-            and str(
-                getattr(structural_candidate, "classification", "unknown")
-            )
-            == "keystone"
+        projective_stage = _perspective_stages.apply_selected_perspective(
+            selection, working, working_polygons,
+            actual_geometry_mode, geometry_strength, perspective_state,
+            requested_geometry_mode=requested_geometry_mode,
+            line_geometry=line_geometry,
+            method_parts=method_parts, warnings=warnings,
+            homography_warper=apply_homography_image,
+            horizontal_scale_span_max=AUTO_HOMOGRAPHY_HORIZONTAL_SCALE_SPAN_MAX,
+            vertical_scale_span_max=AUTO_HOMOGRAPHY_VERTICAL_SCALE_SPAN_MAX,
+            area_scale_span_max=AUTO_HOMOGRAPHY_AREA_SCALE_SPAN_MAX,
+            anisotropy_p95_max=AUTO_HOMOGRAPHY_ANISOTROPY_P95_MAX,
         )
-        structural_auto_safe = bool(
-            structural_entry is not None
-            and structural_evidence_safe
-            and structural_entry["distortion_safe"]
-        )
-        perspective_structural_safe = structural_auto_safe
+        working = projective_stage.image
+        working_polygons = projective_stage.polygons
+        actual_geometry_mode = projective_stage.geometry_mode
+        geometry_strength = projective_stage.geometry_strength
 
-        # Stage A: in auto mode only a structurally justified + distortion-safe
-        # keystone becomes the base. Explicit perspective mode remains an
-        # intentional user override and can keep the structural candidate even
-        # when the automatic safety gate rejects it.
-        base_candidate = None
-        base_polygons = original_projective_polygons
-        if requested_geometry_mode == "auto":
-            if structural_auto_safe:
-                base_candidate = structural_candidate
-                base_polygons = structural_entry["polygons"]
-                perspective_structural_applied = True
-        elif structural_candidate is not None:
-            if float(getattr(structural_candidate, "strength_px", 0.0)) >= 0.75:
-                base_candidate = structural_candidate
-                base_polygons = structural_entry["polygons"]
-                perspective_structural_applied = True
+    perspective_matrix = perspective_state.perspective_matrix
+    perspective_source_quad = perspective_state.perspective_source_quad
+    perspective_target_quad = perspective_state.perspective_target_quad
+    perspective_classification = perspective_state.perspective_classification
+    perspective_candidate_source = perspective_state.perspective_candidate_source
+    perspective_horizontal_vanishing_x = perspective_state.perspective_horizontal_vanishing_x
+    perspective_horizontal_vanishing_y = perspective_state.perspective_horizontal_vanishing_y
+    perspective_horizontal_row_count = perspective_state.perspective_horizontal_row_count
+    perspective_horizontal_column_count = perspective_state.perspective_horizontal_column_count
+    perspective_horizontal_vp_column_spread_deg = perspective_state.perspective_horizontal_vp_column_spread_deg
+    perspective_horizontal_strength = perspective_state.perspective_horizontal_strength
+    perspective_structural_applied = perspective_state.perspective_structural_applied
+    perspective_structural_safe = perspective_state.perspective_structural_safe
+    perspective_row_valid_column_count = perspective_state.perspective_row_valid_column_count
+    perspective_row_valid_column_indices = perspective_state.perspective_row_valid_column_indices
+    perspective_row_column_row_counts = perspective_state.perspective_row_column_row_counts
+    perspective_row_after_worst_region_deg = perspective_state.perspective_row_after_worst_region_deg
+    perspective_row_after_worst_column_metric_deg = perspective_state.perspective_row_after_worst_column_metric_deg
+    perspective_row_after_worst_column_index = perspective_state.perspective_row_after_worst_column_index
+    perspective_row_before_column_top_angles_deg = perspective_state.perspective_row_before_column_top_angles_deg
+    perspective_row_after_column_top_angles_deg = perspective_state.perspective_row_after_column_top_angles_deg
+    perspective_row_before_column_middle_angles_deg = perspective_state.perspective_row_before_column_middle_angles_deg
+    perspective_row_after_column_middle_angles_deg = perspective_state.perspective_row_after_column_middle_angles_deg
+    perspective_row_before_column_bottom_angles_deg = perspective_state.perspective_row_before_column_bottom_angles_deg
+    perspective_row_after_column_bottom_angles_deg = perspective_state.perspective_row_after_column_bottom_angles_deg
+    perspective_row_before_column_trends_deg = perspective_state.perspective_row_before_column_trends_deg
+    perspective_row_after_column_trends_deg = perspective_state.perspective_row_after_column_trends_deg
+    perspective_row_before_top_angle_deg = perspective_state.perspective_row_before_top_angle_deg
+    perspective_row_after_top_angle_deg = perspective_state.perspective_row_after_top_angle_deg
+    perspective_row_before_bottom_angle_deg = perspective_state.perspective_row_before_bottom_angle_deg
+    perspective_row_after_bottom_angle_deg = perspective_state.perspective_row_after_bottom_angle_deg
+    perspective_row_before_trend_deg = perspective_state.perspective_row_before_trend_deg
+    perspective_row_after_trend_deg = perspective_state.perspective_row_after_trend_deg
+    perspective_row_before_metric_deg = perspective_state.perspective_row_before_metric_deg
+    perspective_row_after_metric_deg = perspective_state.perspective_row_after_metric_deg
+    perspective_row_improvement_ratio = perspective_state.perspective_row_improvement_ratio
+    perspective_row_alignment_verdict = perspective_state.perspective_row_alignment_verdict
+    perspective_candidate_strength_px = perspective_state.perspective_candidate_strength_px
+    perspective_left_drift_px = perspective_state.perspective_left_drift_px
+    perspective_right_drift_px = perspective_state.perspective_right_drift_px
+    perspective_common_drift_px = perspective_state.perspective_common_drift_px
+    perspective_width_delta_px = perspective_state.perspective_width_delta_px
+    perspective_width_change_ratio = perspective_state.perspective_width_change_ratio
+    perspective_scale_top = perspective_state.perspective_scale_top
+    perspective_scale_bottom = perspective_state.perspective_scale_bottom
+    perspective_scale_delta_ratio = perspective_state.perspective_scale_delta_ratio
+    perspective_jacobian_samples = perspective_state.perspective_jacobian_samples
+    perspective_jacobian_horizontal_scale_span_ratio = perspective_state.perspective_jacobian_horizontal_scale_span_ratio
+    perspective_jacobian_vertical_scale_span_ratio = perspective_state.perspective_jacobian_vertical_scale_span_ratio
+    perspective_jacobian_area_scale_span_ratio = perspective_state.perspective_jacobian_area_scale_span_ratio
+    perspective_jacobian_anisotropy_p95_ratio = perspective_state.perspective_jacobian_anisotropy_p95_ratio
+    perspective_jacobian_min_determinant = perspective_state.perspective_jacobian_min_determinant
+    perspective_text_scale_samples = perspective_state.perspective_text_scale_samples
+    perspective_text_scale_inline_ratio_p05 = perspective_state.perspective_text_scale_inline_ratio_p05
+    perspective_text_scale_inline_ratio_median = perspective_state.perspective_text_scale_inline_ratio_median
+    perspective_text_scale_inline_ratio_p95 = perspective_state.perspective_text_scale_inline_ratio_p95
+    perspective_text_scale_cross_ratio_p05 = perspective_state.perspective_text_scale_cross_ratio_p05
+    perspective_text_scale_cross_ratio_median = perspective_state.perspective_text_scale_cross_ratio_median
+    perspective_text_scale_cross_ratio_p95 = perspective_state.perspective_text_scale_cross_ratio_p95
+    perspective_text_scale_inline_ratio_span_ratio = perspective_state.perspective_text_scale_inline_ratio_span_ratio
+    perspective_text_scale_cross_ratio_span_ratio = perspective_state.perspective_text_scale_cross_ratio_span_ratio
+    perspective_text_scale_inline_ratio_gradient_ratio = perspective_state.perspective_text_scale_inline_ratio_gradient_ratio
+    perspective_text_scale_cross_ratio_gradient_ratio = perspective_state.perspective_text_scale_cross_ratio_gradient_ratio
+    perspective_text_scale_anisotropy_p95_ratio = perspective_state.perspective_text_scale_anisotropy_p95_ratio
+    perspective_text_scale_before_inline_gradient_ratio = perspective_state.perspective_text_scale_before_inline_gradient_ratio
+    perspective_text_scale_after_inline_gradient_ratio = perspective_state.perspective_text_scale_after_inline_gradient_ratio
+    perspective_text_scale_before_cross_gradient_ratio = perspective_state.perspective_text_scale_before_cross_gradient_ratio
+    perspective_text_scale_after_cross_gradient_ratio = perspective_state.perspective_text_scale_after_cross_gradient_ratio
+    perspective_text_scale_before_score = perspective_state.perspective_text_scale_before_score
+    perspective_text_scale_after_score = perspective_state.perspective_text_scale_after_score
+    perspective_text_scale_verdict = perspective_state.perspective_text_scale_verdict
+    perspective_auto_safe = perspective_state.perspective_auto_safe
 
-        # Stage B: estimate the residual horizontal projective direction on the
-        # current base, then optimize only its strength. The optimizer transforms
-        # polygons only, so evaluating ~10-20 strengths is inexpensive.
-        horizontal_full = None
-        horizontal_partial = None
-        horizontal_row_audit = None
-        horizontal_strength = 0.0
-        horizontal_total_candidate = None
-        horizontal_total_entry = None
-        horizontal_evidence_safe = False
-        try:
-            horizontal_full = estimate_horizontal_perspective_from_polygons(
-                base_polygons, working.size, settings,
-            )
-            (
-                horizontal_partial,
-                horizontal_row_audit,
-                horizontal_strength,
-            ) = optimize_horizontal_perspective_strength(
-                base_polygons,
-                working.size,
-                horizontal_full,
-                settings,
-            )
-            if base_candidate is not None:
-                horizontal_total_candidate = compose_perspective_estimates(
-                    base_candidate,
-                    horizontal_partial,
-                    working.size,
-                )
-            else:
-                horizontal_total_candidate = horizontal_partial
-
-            horizontal_total_entry = distortion_audit(
-                horizontal_total_candidate,
-                row_before_polygons=base_polygons,
-            )
-            # Use the optimizer's row audit here because it measures exactly the
-            # residual horizontal stage (base→partial VP), not source→combined.
-            horizontal_total_entry["row"] = horizontal_row_audit
-            before_column_trend = max(
-                (
-                    abs(float(value))
-                    for value in getattr(
-                        horizontal_row_audit,
-                        "before_column_trends_deg",
-                        (),
-                    )
-                ),
-                default=0.0,
-            )
-            horizontal_driver_trend = max(
-                abs(float(horizontal_row_audit.before_trend_deg)),
-                before_column_trend,
-                abs(
-                    float(
-                        getattr(
-                            horizontal_row_audit,
-                            "before_worst_region_span_deg",
-                            0.0,
-                        )
-                    )
-                ),
-            )
-            vp_column_spread = float(
-                getattr(
-                    horizontal_full,
-                    "horizontal_vp_column_spread_deg",
-                    0.0,
-                )
-            )
-            # A reliable nonlinear separator curve is a reason to keep the
-            # UVDoc review recommendation, but it must not veto a *separate*
-            # low-distortion global horizontal correction. Pages such as 0010
-            # and 0014 can have both: ~1° residual projective row drift that a
-            # safe homography removes, plus smaller nonlinear curvature that
-            # still deserves optional UVDoc review.
-            horizontal_evidence_safe = bool(
-                int(getattr(horizontal_full, "horizontal_row_count", 0))
-                >= HORIZONTAL_VP_MIN_ROWS
-                and line_geometry.confidence >= 0.35
-                and not line_geometry.separator_curve_reliable
-                and horizontal_driver_trend >= HORIZONTAL_VP_MIN_TREND_DEG
-                and (
-                    vp_column_spread <= HORIZONTAL_VP_COLUMN_SPREAD_MAX_DEG
-                    or vp_column_spread <= 0.0
-                )
-                and horizontal_row_audit.verdict == "improved"
-            )
-        except Exception:
-            horizontal_full = None
-            horizontal_partial = None
-            horizontal_row_audit = None
-            horizontal_strength = 0.0
-            horizontal_total_candidate = None
-            horizontal_total_entry = None
-            horizontal_evidence_safe = False
-
-        horizontal_auto_safe = bool(
-            horizontal_total_entry is not None
-            and horizontal_evidence_safe
-            and horizontal_total_entry["distortion_safe"]
-        )
-
-        selected_entry = None
-        selected_candidate = None
-        selected_horizontal_strength = 0.0
-
-        if requested_geometry_mode == "auto":
-            if horizontal_auto_safe:
-                selected_entry = horizontal_total_entry
-                selected_candidate = horizontal_total_candidate
-                selected_horizontal_strength = horizontal_strength
-            elif structural_auto_safe:
-                selected_entry = structural_entry
-                selected_candidate = structural_candidate
-        else:
-            # Explicit perspective is still an override, but prefer the optimized
-            # residual-horizontal version when it actually improves row geometry.
-            if (
-                horizontal_total_entry is not None
-                and horizontal_row_audit is not None
-                and horizontal_row_audit.after_metric_deg
-                < horizontal_row_audit.before_metric_deg
-            ):
-                selected_entry = horizontal_total_entry
-                selected_candidate = horizontal_total_candidate
-                selected_horizontal_strength = horizontal_strength
-            elif structural_entry is not None:
-                selected_entry = structural_entry
-                selected_candidate = structural_candidate
-            elif horizontal_total_entry is not None:
-                selected_entry = horizontal_total_entry
-                selected_candidate = horizontal_total_candidate
-                selected_horizontal_strength = horizontal_strength
-
-        # If auto mode applied no candidate, retain the most informative rejected
-        # candidate in diagnostics without applying it.
-        diagnostic_entry = selected_entry
-        diagnostic_candidate = selected_candidate
-        diagnostic_horizontal_strength = selected_horizontal_strength
-        if diagnostic_entry is None:
-            rejected_options: list[tuple[float, dict, object, float]] = []
-            if structural_entry is not None and structural_candidate is not None:
-                rejected_options.append(
-                    (
-                        float(structural_entry["distortion_cost"]),
-                        structural_entry,
-                        structural_candidate,
-                        0.0,
-                    )
-                )
-            if (
-                horizontal_total_entry is not None
-                and horizontal_total_candidate is not None
-            ):
-                row_metric = (
-                    float(horizontal_row_audit.after_metric_deg)
-                    if horizontal_row_audit is not None
-                    else 999.0
-                )
-                rejected_options.append(
-                    (
-                        row_metric + float(horizontal_total_entry["distortion_cost"]),
-                        horizontal_total_entry,
-                        horizontal_total_candidate,
-                        horizontal_strength,
-                    )
-                )
-            if rejected_options:
-                _score, diagnostic_entry, diagnostic_candidate, diagnostic_horizontal_strength = min(
-                    rejected_options, key=lambda item: item[0]
-                )
-
-        if diagnostic_entry is not None and diagnostic_candidate is not None:
-            perspective = diagnostic_candidate
-            jacobian_audit = diagnostic_entry["jacobian"]
-            text_scale_audit = diagnostic_entry["text_scale"]
-            row_audit = diagnostic_entry["row"]
-
-            source_quad_value = getattr(perspective, "source_quad", None)
-            target_quad_value = getattr(perspective, "target_quad", None)
-            perspective_source_quad = (
-                tuple(float(v) for v in source_quad_value)
-                if source_quad_value is not None else None
-            )
-            perspective_target_quad = (
-                tuple(float(v) for v in target_quad_value)
-                if target_quad_value is not None else None
-            )
-            perspective_candidate_source = str(
-                getattr(perspective, "candidate_source", "structural")
-            )
-            perspective_classification = str(
-                getattr(perspective, "classification", "unknown")
-            )
-            perspective_horizontal_vanishing_x = float(
-                getattr(perspective, "horizontal_vanishing_x", 0.0)
-            )
-            perspective_horizontal_vanishing_y = float(
-                getattr(perspective, "horizontal_vanishing_y", 0.0)
-            )
-            perspective_horizontal_row_count = int(
-                getattr(perspective, "horizontal_row_count", 0)
-            )
-            perspective_horizontal_column_count = int(
-                getattr(perspective, "horizontal_column_count", 0)
-            )
-            perspective_horizontal_vp_column_spread_deg = float(
-                getattr(
-                    perspective,
-                    "horizontal_vp_column_spread_deg",
-                    0.0,
-                )
-            )
-            perspective_horizontal_strength = float(
-                diagnostic_horizontal_strength
-            )
-            perspective_candidate_strength_px = float(
-                getattr(perspective, "strength_px", 0.0)
-            )
-            perspective_left_drift_px = float(
-                getattr(perspective, "left_drift_px", 0.0)
-            )
-            perspective_right_drift_px = float(
-                getattr(perspective, "right_drift_px", 0.0)
-            )
-            perspective_common_drift_px = float(
-                getattr(perspective, "common_drift_px", 0.0)
-            )
-            perspective_width_delta_px = float(
-                getattr(perspective, "width_delta_px", 0.0)
-            )
-            perspective_width_change_ratio = max(
-                0.0, float(getattr(perspective, "width_change_ratio", 0.0))
-            )
-            perspective_scale_top = max(
-                0.0, float(getattr(perspective, "scale_top", 1.0))
-            )
-            perspective_scale_bottom = max(
-                0.0, float(getattr(perspective, "scale_bottom", 1.0))
-            )
-            perspective_scale_delta_ratio = max(
-                0.0, float(getattr(perspective, "scale_delta_ratio", 0.0))
-            )
-
-            perspective_row_valid_column_count = int(
-                getattr(row_audit, "valid_column_count", 0)
-            )
-            perspective_row_valid_column_indices = tuple(
-                int(value)
-                for value in getattr(row_audit, "valid_column_indices", ())
-            )
-            perspective_row_column_row_counts = tuple(
-                getattr(row_audit, "column_row_counts", ())
-            )
-            perspective_row_after_worst_region_deg = float(
-                getattr(row_audit, "after_worst_region_deg", 0.0)
-            )
-            perspective_row_after_worst_column_metric_deg = float(
-                getattr(
-                    row_audit,
-                    "after_worst_column_metric_deg",
-                    0.0,
-                )
-            )
-            perspective_row_after_worst_column_index = int(
-                getattr(row_audit, "after_worst_column_index", -1)
-            )
-            perspective_row_before_column_top_angles_deg = tuple(
-                getattr(row_audit, "before_column_top_angles_deg", ())
-            )
-            perspective_row_after_column_top_angles_deg = tuple(
-                getattr(row_audit, "after_column_top_angles_deg", ())
-            )
-            perspective_row_before_column_middle_angles_deg = tuple(
-                getattr(row_audit, "before_column_middle_angles_deg", ())
-            )
-            perspective_row_after_column_middle_angles_deg = tuple(
-                getattr(row_audit, "after_column_middle_angles_deg", ())
-            )
-            perspective_row_before_column_bottom_angles_deg = tuple(
-                getattr(row_audit, "before_column_bottom_angles_deg", ())
-            )
-            perspective_row_after_column_bottom_angles_deg = tuple(
-                getattr(row_audit, "after_column_bottom_angles_deg", ())
-            )
-            perspective_row_before_column_trends_deg = tuple(
-                getattr(row_audit, "before_column_trends_deg", ())
-            )
-            perspective_row_after_column_trends_deg = tuple(
-                getattr(row_audit, "after_column_trends_deg", ())
-            )
-            perspective_row_before_top_angle_deg = row_audit.before_top_angle_deg
-            perspective_row_after_top_angle_deg = row_audit.after_top_angle_deg
-            perspective_row_before_bottom_angle_deg = row_audit.before_bottom_angle_deg
-            perspective_row_after_bottom_angle_deg = row_audit.after_bottom_angle_deg
-            perspective_row_before_trend_deg = row_audit.before_trend_deg
-            perspective_row_after_trend_deg = row_audit.after_trend_deg
-            perspective_row_before_metric_deg = row_audit.before_metric_deg
-            perspective_row_after_metric_deg = row_audit.after_metric_deg
-            perspective_row_improvement_ratio = row_audit.improvement_ratio
-            perspective_row_alignment_verdict = row_audit.verdict
-
-            perspective_jacobian_samples = jacobian_audit.sample_count
-            perspective_jacobian_horizontal_scale_span_ratio = (
-                jacobian_audit.horizontal_scale_span_ratio
-            )
-            perspective_jacobian_vertical_scale_span_ratio = (
-                jacobian_audit.vertical_scale_span_ratio
-            )
-            perspective_jacobian_area_scale_span_ratio = (
-                jacobian_audit.area_scale_span_ratio
-            )
-            perspective_jacobian_anisotropy_p95_ratio = (
-                jacobian_audit.anisotropy_p95_ratio
-            )
-            perspective_jacobian_min_determinant = (
-                jacobian_audit.min_determinant
-            )
-            perspective_text_scale_samples = text_scale_audit.sample_count
-            perspective_text_scale_inline_ratio_p05 = text_scale_audit.inline_ratio_p05
-            perspective_text_scale_inline_ratio_median = (
-                text_scale_audit.inline_ratio_median
-            )
-            perspective_text_scale_inline_ratio_p95 = text_scale_audit.inline_ratio_p95
-            perspective_text_scale_cross_ratio_p05 = text_scale_audit.cross_ratio_p05
-            perspective_text_scale_cross_ratio_median = (
-                text_scale_audit.cross_ratio_median
-            )
-            perspective_text_scale_cross_ratio_p95 = text_scale_audit.cross_ratio_p95
-            perspective_text_scale_inline_ratio_span_ratio = (
-                text_scale_audit.inline_ratio_span_ratio
-            )
-            perspective_text_scale_cross_ratio_span_ratio = (
-                text_scale_audit.cross_ratio_span_ratio
-            )
-            perspective_text_scale_inline_ratio_gradient_ratio = (
-                text_scale_audit.inline_ratio_gradient_ratio
-            )
-            perspective_text_scale_cross_ratio_gradient_ratio = (
-                text_scale_audit.cross_ratio_gradient_ratio
-            )
-            perspective_text_scale_anisotropy_p95_ratio = (
-                text_scale_audit.anisotropy_p95_ratio
-            )
-            perspective_text_scale_before_inline_gradient_ratio = (
-                text_scale_audit.before_inline_gradient_ratio
-            )
-            perspective_text_scale_after_inline_gradient_ratio = (
-                text_scale_audit.after_inline_gradient_ratio
-            )
-            perspective_text_scale_before_cross_gradient_ratio = (
-                text_scale_audit.before_cross_gradient_ratio
-            )
-            perspective_text_scale_after_cross_gradient_ratio = (
-                text_scale_audit.after_cross_gradient_ratio
-            )
-            perspective_text_scale_before_score = text_scale_audit.before_score
-            perspective_text_scale_after_score = text_scale_audit.after_score
-            perspective_text_scale_verdict = text_scale_audit.verdict
-
-        perspective_auto_safe = bool(
-            requested_geometry_mode == "auto"
-            and selected_entry is not None
-            and (
-                selected_candidate is structural_candidate
-                and structural_auto_safe
-                or selected_candidate is horizontal_total_candidate
-                and horizontal_auto_safe
-            )
-        )
-
-        if (
-            requested_geometry_mode == "auto"
-            and selected_candidate is horizontal_total_candidate
-            and structural_candidate is not None
-            and not structural_auto_safe
-        ):
-            warnings.append(
-                "栏结构候选未通过自动 keystone/尺度安全门；"
-                f"已改用安全的优化水平投影（λ={selected_horizontal_strength:.3f}），"
-                "不叠加危险的 structural 变换。"
-            )
-        if (
-            requested_geometry_mode == "auto"
-            and structural_auto_safe
-            and selected_candidate is structural_candidate
-            and horizontal_full is not None
-            and not horizontal_auto_safe
-        ):
-            if horizontal_row_audit is not None:
-                worst_index = (
-                    horizontal_row_audit.after_worst_column_index + 1
-                    if horizontal_row_audit.after_worst_column_index >= 0
-                    else 0
-                )
-                warnings.append(
-                    "已执行安全的栏结构透视，但残余水平投影未通过自动门："
-                    f"最优强度 {horizontal_strength:.3f}，"
-                    f"全页行趋势 {horizontal_row_audit.before_trend_deg:+.2f}°→"
-                    f"{horizontal_row_audit.after_trend_deg:+.2f}°，"
-                    f"最差区域残余 {horizontal_row_audit.after_worst_region_deg:.2f}°"
-                    + (
-                        f"（第 {worst_index} 栏）"
-                        if worst_index else ""
-                    )
-                    + "。已保留 structural 结果，未强行继续拉伸文字。"
-                )
-            else:
-                warnings.append(
-                    "已执行安全的栏结构透视，但残余水平投影证据不足；"
-                    "已保留 structural 结果。"
-                )
-
-        if selected_entry is not None and selected_candidate is not None:
-            apply_perspective = bool(
-                float(getattr(selected_candidate, "strength_px", 0.0)) >= 0.75
-            )
-            if apply_perspective:
-                perspective_matrix = selected_candidate.matrix
-                geometry_strength = max(
-                    geometry_strength,
-                    float(getattr(selected_candidate, "strength_px", 0.0)),
-                )
-                working = apply_homography_image(
-                    working, perspective_matrix,
-                )
-                working_polygons = selected_entry["polygons"]
-                actual_geometry_mode = "perspective"
-                method_parts.append("perspective")
-                if perspective_structural_applied:
-                    method_parts.append("structural")
-                if selected_horizontal_strength > 0.0:
-                    method_parts.append("horizontal_vp")
-                    method_parts.append("horizontal_vp_optimized")
-        elif requested_geometry_mode == "auto":
-            review_reasons: list[str] = []
-            if (
-                structural_candidate is not None
-                and not structural_auto_safe
-                and not line_geometry.separator_curve_reliable
-            ):
-                classification = str(
-                    getattr(structural_candidate, "classification", "unknown")
-                )
-                if classification == "parallel_drift":
-                    review_reasons.append(
-                        "栏结构主要呈同向平行漂移，不作为 keystone 自动执行"
-                    )
-                elif not line_supports_perspective:
-                    review_reasons.append("文本行几何证据不足或与栏结构透视不一致")
-                if structural_entry is not None:
-                    structural_j = structural_entry["jacobian"]
-                    structural_t = structural_entry["text_scale"]
-                    if (
-                        structural_j.horizontal_scale_span_ratio
-                        > AUTO_HOMOGRAPHY_HORIZONTAL_SCALE_SPAN_MAX
-                    ):
-                        review_reasons.append(
-                            "栏结构候选横向局部尺度漂移 "
-                            f"{structural_j.horizontal_scale_span_ratio * 100:.2f}% 超限"
-                        )
-                    if (
-                        structural_j.vertical_scale_span_ratio
-                        > AUTO_HOMOGRAPHY_VERTICAL_SCALE_SPAN_MAX
-                    ):
-                        review_reasons.append(
-                            "栏结构候选纵向局部尺度漂移 "
-                            f"{structural_j.vertical_scale_span_ratio * 100:.2f}% 超限"
-                        )
-                    if (
-                        structural_j.area_scale_span_ratio
-                        > AUTO_HOMOGRAPHY_AREA_SCALE_SPAN_MAX
-                    ):
-                        review_reasons.append(
-                            "栏结构候选局部面积尺度漂移 "
-                            f"{structural_j.area_scale_span_ratio * 100:.2f}% 超限"
-                        )
-                    if (
-                        structural_j.anisotropy_p95_ratio
-                        > AUTO_HOMOGRAPHY_ANISOTROPY_P95_MAX
-                    ):
-                        review_reasons.append(
-                            "栏结构候选局部横纵不等比例拉伸 "
-                            f"{structural_j.anisotropy_p95_ratio * 100:.2f}% 超限"
-                        )
-                    if structural_t.verdict == "worse":
-                        review_reasons.append(
-                            "栏结构候选配对文本框尺度场超限："
-                            f"行向 {structural_t.inline_ratio_span_ratio * 100:.2f}% / "
-                            f"跨行 {structural_t.cross_ratio_span_ratio * 100:.2f}%"
-                        )
-            if (
-                horizontal_full is not None
-                and not horizontal_auto_safe
-                and not line_geometry.separator_curve_reliable
-            ):
-                if horizontal_row_audit is not None:
-                    worst_index = (
-                        horizontal_row_audit.after_worst_column_index + 1
-                        if horizontal_row_audit.after_worst_column_index >= 0
-                        else 0
-                    )
-                    spread = float(
-                        getattr(
-                            horizontal_full,
-                            "horizontal_vp_column_spread_deg",
-                            0.0,
-                        )
-                    )
-                    edge_note = ""
-                    if int(getattr(horizontal_row_audit, "edge_pair_count", 0)) >= 8:
-                        edge_note = (
-                            "，字框上/下边缘P90 "
-                            f"{horizontal_row_audit.after_top_edge_p90_abs_deg:.2f}°/"
-                            f"{horizontal_row_audit.after_bottom_edge_p90_abs_deg:.2f}°"
-                            "，上下边缘分歧P90 "
-                            f"{horizontal_row_audit.after_edge_pair_delta_p90_deg:.2f}°"
-                        )
-                    review_reasons.append(
-                        "残余水平投影优化未同时满足分栏水平改善、"
-                        "单行上下边缘水平性与尺度安全："
-                        f"强度 {horizontal_strength:.3f}，"
-                        f"全页Δ角 {horizontal_row_audit.before_trend_deg:+.2f}°→"
-                        f"{horizontal_row_audit.after_trend_deg:+.2f}°，"
-                        f"最差区域 {horizontal_row_audit.after_worst_region_deg:.2f}°"
-                        + (
-                            f"（第 {worst_index} 栏）"
-                            if worst_index else ""
-                        )
-                        + edge_note
-                        + (
-                            f"，栏间VP分歧 {spread:.2f}°"
-                            if spread > 0.0 else ""
-                        )
-                    )
-                else:
-                    review_reasons.append("残余水平投影证据不足")
-            if review_reasons:
-                warnings.append(
-                    "自动投影候选已拦截：" + "；".join(review_reasons)
-                    + "。可人工选择“自动透视”复核。"
-                )
-                method_parts.append("perspective_review")
-
-        if (
-            requested_geometry_mode == "perspective"
-            and selected_entry is not None
-            and not (
-                structural_auto_safe
-                or horizontal_auto_safe
-            )
-        ):
-            warnings.append(
-                "已按用户显式选择执行投影矫正；该候选未通过自动安全门。"
-                f"来源={perspective_candidate_source}，"
-                f"水平强度={perspective_horizontal_strength:.3f}，"
-                f"行趋势 {perspective_row_before_trend_deg:+.2f}°→"
-                f"{perspective_row_after_trend_deg:+.2f}°。"
-            )
-
-    # A safe perspective can fix the page frame while leaving body-row
-    # geometry unresolved (0004-type pages). Re-detect on the actual
-    # perspective-corrected pixels before the nonlinear stage so orthogonal
-    # refinement does not inherit only mathematically transformed pre-warp
-    # boxes.
-    if (
-        requested_geometry_mode == "auto"
-        and actual_geometry_mode == "perspective"
-        and working_polygons
-    ):
-        try:
-            post_perspective_polygons = detect_text_polygons(
-                working,
-                settings,
-            )
-            if (
-                len(post_perspective_polygons)
-                >= POST_PERSPECTIVE_REDETECT_MIN_BOXES
-            ):
-                working_polygons = [
-                    np.asarray(poly, dtype=float)
-                    for poly in post_perspective_polygons
-                ]
-                advanced_redetected = True
-                method_parts.append("post_perspective_redetect")
-            else:
-                warnings.append(
-                    "透视后正文复检文本框不足，正交细化沿用变换后的原检测框。"
-                )
-        except Exception as exc:
-            warnings.append(
-                f"透视后正文复检不可用，正交细化沿用变换后的原检测框：{exc}"
-            )
-
-    # Final deterministic orthogonal normalizer.
-    #
-    # Rotation/homography solve global geometry; UVDoc is a generic neural
-    # fallback. Neither guarantees that every dictionary row is horizontal and
-    # every physical column separator is vertical. Use the current post-transform
-    # OCR geometry itself to build a small row-wise mesh, then validate the
-    # actually transformed pixels by a fresh detection pass. This makes the
-    # acceptance criterion part of the correction loop instead of a warning only.
-    orthogonal_applied = False
-    orthogonal_passes = 0
-    orthogonal_steps: list[dict[str, object]] = []
-    orthogonal_row_count = 0
-    orthogonal_valid_column_count = 0
-    orthogonal_separator_point_count = 0
-    orthogonal_row_gain = 0.0
-    orthogonal_reference_x = 0.0
-    orthogonal_y_knots: tuple[float, ...] = ()
-    orthogonal_angle_knots_deg: tuple[float, ...] = ()
-    orthogonal_x_knots: tuple[float, ...] = ()
-    orthogonal_row_grid_rows = 0
-    orthogonal_row_grid_cols = 0
-    orthogonal_row_angle_grid_deg: tuple[float, ...] = ()
-    orthogonal_row_displacement_grid_px: tuple[float, ...] = ()
-    orthogonal_separator_y_knots: tuple[float, ...] = ()
-    orthogonal_separator_shift_knots_px: tuple[float, ...] = ()
-    orthogonal_horizontal_rule_point_count = 0
-    orthogonal_horizontal_rule_y = 0.0
-    orthogonal_before_horizontal_rule_angle_deg = 0.0
-    orthogonal_after_horizontal_rule_angle_deg = 0.0
-    orthogonal_before_horizontal_rule_residual_px = 0.0
-    orthogonal_after_horizontal_rule_residual_px = 0.0
-    orthogonal_horizontal_rule_verdict = "insufficient"
-    orthogonal_pixel_angle_sample_count = 0
-    orthogonal_pixel_angle_used_count = 0
-    orthogonal_pixel_angle_confidence = 0.0
-    orthogonal_pixel_row_sample_count = 0
-    orthogonal_before_pixel_row_p90_px = 0.0
-    orthogonal_after_pixel_row_p90_px = 0.0
-    orthogonal_before_pixel_row_worst_px = 0.0
-    orthogonal_after_pixel_row_worst_px = 0.0
-    orthogonal_pixel_row_verdict = "insufficient"
-    orthogonal_bottom_tail_sample_count = 0
-    orthogonal_before_bottom_tail_p90_px = 0.0
-    orthogonal_after_bottom_tail_p90_px = 0.0
-    orthogonal_before_bottom_tail_worst_px = 0.0
-    orthogonal_after_bottom_tail_worst_px = 0.0
-    orthogonal_bottom_tail_verdict = "insufficient"
-    orthogonal_safe_gain_cap = 0.0
-    orthogonal_initial_pixel_row_p90_px = 0.0
-    orthogonal_initial_pixel_row_worst_px = 0.0
-    orthogonal_initial_pixel_row_available = False
-    orthogonal_initial_bottom_tail_p90_px = 0.0
-    orthogonal_initial_bottom_tail_worst_px = 0.0
-    orthogonal_initial_bottom_tail_available = False
-    orthogonal_confidence = 0.0
-    orthogonal_column_spread_deg = 0.0
-    orthogonal_max_row_angle_deg = 0.0
-    orthogonal_row_angle_span_deg = 0.0
-    orthogonal_max_horizontal_shift_px = 0.0
-    orthogonal_max_vertical_shift_px = 0.0
-    orthogonal_max_scale_deviation = 0.0
-    orthogonal_before_quality_score = 0.0
-    orthogonal_after_quality_score = 0.0
-    orthogonal_before_separator_span_px = 0.0
-    orthogonal_after_separator_span_px = 0.0
-    orthogonal_vertical_verdict = "insufficient"
-    orthogonal_alignment_verdict = "insufficient"
-
-    if (
-        requested_geometry_mode == "auto"
-        and working_polygons
-        and not str(settings.layout_writing_mode or "horizontal-tb").startswith(
-            "vertical"
-        )
-    ):
-        for pass_index in range(ORTHOGONAL_MAX_AUTO_PASSES):
-            try:
-                estimate = estimate_orthogonal_warp(
-                    working,
-                    working_polygons,
-                    settings,
-                )
-            except Exception as exc:
-                warnings.append(f"正交网格几何估计不可用：{exc}")
-                break
-
-            orthogonal_row_count = int(estimate.row_count)
-            orthogonal_valid_column_count = int(
-                estimate.valid_column_count
-            )
-            orthogonal_separator_point_count = int(
-                estimate.separator_point_count
-            )
-            orthogonal_horizontal_rule_point_count = int(
-                estimate.horizontal_rule_point_count
-            )
-            orthogonal_horizontal_rule_y = float(
-                estimate.horizontal_rule_y
-            )
-            orthogonal_before_horizontal_rule_angle_deg = float(
-                estimate.horizontal_rule_angle_deg
-            )
-            orthogonal_before_horizontal_rule_residual_px = float(
-                estimate.horizontal_rule_residual_span_px
-            )
-            orthogonal_pixel_angle_sample_count = int(
-                estimate.pixel_angle_sample_count
-            )
-            orthogonal_pixel_angle_used_count = int(
-                estimate.pixel_angle_used_count
-            )
-            orthogonal_pixel_angle_confidence = float(
-                estimate.pixel_angle_confidence
-            )
-            orthogonal_confidence = float(estimate.confidence)
-            orthogonal_column_spread_deg = float(
-                estimate.column_spread_deg
-            )
-            orthogonal_max_row_angle_deg = float(
-                estimate.max_row_angle_deg
-            )
-            orthogonal_row_angle_span_deg = float(
-                estimate.row_angle_span_deg
-            )
-            orthogonal_max_horizontal_shift_px = float(
-                estimate.max_horizontal_shift_px
-            )
-            orthogonal_max_vertical_shift_px = float(
-                estimate.max_vertical_shift_px
-            )
-            orthogonal_max_scale_deviation = float(
-                estimate.max_scale_deviation
-            )
-
-            safe_gain_cap = _orthogonal_safe_gain_cap(estimate)
-            orthogonal_safe_gain_cap = float(safe_gain_cap)
-            if (
-                not estimate.active
-                or estimate.confidence < ORTHOGONAL_AUTO_MIN_CONFIDENCE
-                or safe_gain_cap < ORTHOGONAL_MIN_SAFE_GAIN
-            ):
-                if (
-                    pass_index == 0
-                    and estimate.active
-                    and estimate.confidence >= ORTHOGONAL_AUTO_MIN_CONFIDENCE
-                    and safe_gain_cap < ORTHOGONAL_MIN_SAFE_GAIN
-                ):
-                    warnings.append(
-                        "残余几何需要的网格强度超过安全尺度预算，"
-                        "即使降强度也不足以安全执行，已保留前一步结果。"
-                    )
-                break
-            if safe_gain_cap < 0.999:
-                method_parts.append("orthogonal_gain_limited")
-
-            pixel_driven = bool(
-                estimate.pixel_angle_used_count
-                >= max(4, estimate.valid_column_count * 3)
-                and estimate.pixel_angle_confidence >= 0.06
-            )
-            if pixel_driven:
-                # Pixel projection estimates a physical correction angle, so
-                # unit gain has a direct meaning. OCR polygons remain a safety
-                # audit, not the optimizer for this branch.
-                row_gain = min(1.0, float(safe_gain_cap))
-                predicted_polygons = transform_polygons_orthogonal(
-                    working_polygons,
-                    estimate,
-                    row_gain=row_gain,
-                    separator_gain=1.0,
-                )
-                predicted_scale = audit_text_scale_stability(
-                    working_polygons,
-                    predicted_polygons,
-                    working.size,
-                    writing_mode=settings.layout_writing_mode,
-                )
-                predicted_audit = audit_horizontal_alignment(
-                    working_polygons,
-                    predicted_polygons,
-                    size=working.size,
-                    settings=settings,
-                )
-                baseline_predicted_audit = audit_horizontal_alignment(
-                    working_polygons,
-                    working_polygons,
-                    size=working.size,
-                    settings=settings,
-                )
-                _before_predicted_verdict, before_score = (
-                    _absolute_horizontal_quality(baseline_predicted_audit)
-                )
-                predicted_verdict, predicted_score = (
-                    _absolute_horizontal_quality(predicted_audit)
-                )
-                predicted_improved = predicted_scale.verdict != "worse"
-                method_parts.append("pixel_angle_field")
-            else:
-                (
-                    row_gain,
-                    predicted_polygons,
-                    predicted_verdict,
-                    before_score,
-                    predicted_score,
-                ) = _choose_orthogonal_candidate(
-                    working_polygons,
-                    estimate,
-                    working.size,
-                    settings,
-                    max_gain=float(safe_gain_cap),
-                )
-                predicted_improved = bool(
-                    predicted_verdict == "passed"
-                    or (
-                        predicted_verdict != "insufficient"
-                        and before_score > 1e-6
-                        and predicted_score
-                        <= before_score
-                        * (1.0 - ORTHOGONAL_AUTO_MIN_SCORE_IMPROVEMENT)
-                    )
-                )
-            orthogonal_before_quality_score = float(before_score)
-
-            if not predicted_improved or row_gain <= 0.0:
-                if pass_index == 0:
-                    warnings.append(
-                        "检测到残余行/列几何，但正交网格候选未达到"
-                        "自动改善阈值，已保留前一步结果。"
-                    )
-                break
-
-            try:
-                candidate_image = apply_orthogonal_warp_image(
-                    working,
-                    estimate,
-                    row_gain=row_gain,
-                    separator_gain=1.0,
-                )
-                candidate_polygons = detect_text_polygons(
-                    candidate_image,
-                    settings,
-                )
-            except Exception as exc:
-                warnings.append(
-                    f"正交网格展平后复检失败，已保留前一步结果：{exc}"
-                )
-                break
-            if len(candidate_polygons) < 8:
-                warnings.append(
-                    "正交网格展平后有效文本框不足，已保留前一步结果。"
-                )
-                break
-
-            baseline_audit = audit_horizontal_alignment(
-                working_polygons,
-                working_polygons,
-                size=working.size,
-                settings=settings,
-            )
-            candidate_audit = audit_horizontal_alignment(
-                candidate_polygons,
-                candidate_polygons,
-                size=candidate_image.size,
-                settings=settings,
-            )
-            baseline_pixel_rows = audit_pixel_row_profiles(
-                working,
-                working_polygons,
-                settings,
-            )
-            if (
-                not orthogonal_initial_pixel_row_available
-                and baseline_pixel_rows.sample_count >= 8
-                and baseline_pixel_rows.valid_column_count >= 1
-            ):
-                orthogonal_initial_pixel_row_p90_px = float(
-                    baseline_pixel_rows.p90_shift_px
-                )
-                orthogonal_initial_pixel_row_worst_px = float(
-                    baseline_pixel_rows.worst_shift_px
-                )
-                orthogonal_initial_pixel_row_available = True
-            if (
-                not orthogonal_initial_bottom_tail_available
-                and baseline_pixel_rows.bottom_tail_sample_count >= 2
-                and baseline_pixel_rows.bottom_tail_valid_column_count >= 1
-            ):
-                orthogonal_initial_bottom_tail_p90_px = float(
-                    baseline_pixel_rows.bottom_tail_p90_shift_px
-                )
-                orthogonal_initial_bottom_tail_worst_px = float(
-                    baseline_pixel_rows.bottom_tail_worst_shift_px
-                )
-                orthogonal_initial_bottom_tail_available = True
-            candidate_pixel_rows = audit_pixel_row_profiles(
-                candidate_image,
-                candidate_polygons,
-                settings,
-            )
-            orthogonal_pixel_row_sample_count = int(
-                candidate_pixel_rows.sample_count
-            )
-            orthogonal_before_pixel_row_p90_px = float(
-                baseline_pixel_rows.p90_shift_px
-            )
-            orthogonal_after_pixel_row_p90_px = float(
-                candidate_pixel_rows.p90_shift_px
-            )
-            orthogonal_before_pixel_row_worst_px = float(
-                baseline_pixel_rows.worst_shift_px
-            )
-            orthogonal_after_pixel_row_worst_px = float(
-                candidate_pixel_rows.worst_shift_px
-            )
-            orthogonal_bottom_tail_sample_count = int(
-                candidate_pixel_rows.bottom_tail_sample_count
-            )
-            orthogonal_before_bottom_tail_p90_px = float(
-                baseline_pixel_rows.bottom_tail_p90_shift_px
-            )
-            orthogonal_after_bottom_tail_p90_px = float(
-                candidate_pixel_rows.bottom_tail_p90_shift_px
-            )
-            orthogonal_before_bottom_tail_worst_px = float(
-                baseline_pixel_rows.bottom_tail_worst_shift_px
-            )
-            orthogonal_after_bottom_tail_worst_px = float(
-                candidate_pixel_rows.bottom_tail_worst_shift_px
-            )
-            baseline_verdict, baseline_score = _absolute_horizontal_quality(
-                baseline_audit
-            )
-            actual_verdict, actual_score = _absolute_horizontal_quality(
-                candidate_audit
-            )
-            horizontal_improved = bool(
-                actual_verdict == "passed"
-                or (
-                    actual_verdict != "insufficient"
-                    and baseline_verdict != "insufficient"
-                    and baseline_score > 1e-6
-                    and actual_score
-                    <= baseline_score
-                    * (1.0 - ORTHOGONAL_AUTO_MIN_SCORE_IMPROVEMENT)
-                )
-            )
-            tail_safe = bool(
-                float(
-                    getattr(
-                        candidate_audit,
-                        "after_worst_tail_p90_abs_deg",
-                        0.0,
-                    )
-                )
-                <= HORIZONTAL_ALIGNMENT_MAX_TAIL_DEG
-            )
-            pixel_row_available = bool(
-                candidate_pixel_rows.sample_count >= 8
-                and candidate_pixel_rows.valid_column_count >= 1
-            )
-            pixel_row_safe = bool(
-                pixel_row_available
-                and candidate_pixel_rows.p90_shift_px
-                <= PIXEL_ROW_PROFILE_P90_MAX_PX
-                and candidate_pixel_rows.worst_shift_px
-                <= PIXEL_ROW_PROFILE_WORST_MAX_PX
-            )
-            pixel_row_improved = bool(
-                pixel_row_available
-                and baseline_pixel_rows.sample_count >= 8
-                and baseline_pixel_rows.p90_shift_px > 1e-6
-                and candidate_pixel_rows.p90_shift_px
-                <= baseline_pixel_rows.p90_shift_px * 0.70
-                and candidate_pixel_rows.worst_shift_px
-                <= max(
-                    PIXEL_ROW_PROFILE_WORST_MAX_PX,
-                    baseline_pixel_rows.worst_shift_px * 0.80,
-                )
-            )
-            if pixel_row_safe:
-                orthogonal_pixel_row_verdict = "passed"
-            elif pixel_row_improved:
-                orthogonal_pixel_row_verdict = "improved_review"
-            elif pixel_row_available:
-                orthogonal_pixel_row_verdict = "failed"
-            else:
-                orthogonal_pixel_row_verdict = "insufficient"
-
-            pixel_tail_available = bool(
-                candidate_pixel_rows.bottom_tail_sample_count >= 2
-                and candidate_pixel_rows.bottom_tail_valid_column_count >= 1
-            )
-            pixel_tail_safe = bool(
-                pixel_tail_available
-                and candidate_pixel_rows.bottom_tail_p90_shift_px
-                <= PIXEL_ROW_BOTTOM_TAIL_P90_MAX_PX
-                and candidate_pixel_rows.bottom_tail_worst_shift_px
-                <= PIXEL_ROW_BOTTOM_TAIL_WORST_MAX_PX
-            )
-            baseline_tail_available = bool(
-                baseline_pixel_rows.bottom_tail_sample_count >= 2
-                and baseline_pixel_rows.bottom_tail_valid_column_count >= 1
-            )
-            pixel_tail_improved = bool(
-                pixel_tail_available
-                and baseline_tail_available
-                and baseline_pixel_rows.bottom_tail_p90_shift_px > 1e-6
-                and candidate_pixel_rows.bottom_tail_p90_shift_px
-                <= baseline_pixel_rows.bottom_tail_p90_shift_px
-                * ORTHOGONAL_TAIL_PROGRESS_RATIO
-                and candidate_pixel_rows.bottom_tail_worst_shift_px
-                <= baseline_pixel_rows.bottom_tail_worst_shift_px
-                + ORTHOGONAL_TAIL_MAX_REGRESSION_PX
-            )
-            # Candidate retention and loop convergence are intentionally
-            # different decisions. A pass that dramatically fixes the body
-            # must not be discarded merely because a tiny page-tail residual
-            # needs another pass. Keep it when the physical tail has not
-            # meaningfully regressed; only the stop gate below requires tail
-            # PASS. This prevents the v23 0014 regression (body 5→1 px,
-            # tail 6→4.3 px) from rolling the whole page back to deskew.
-            pixel_tail_retainable = bool(
-                not pixel_tail_available
-                or pixel_tail_safe
-                or pixel_tail_improved
-                or (
-                    baseline_tail_available
-                    and candidate_pixel_rows.bottom_tail_p90_shift_px
-                    <= baseline_pixel_rows.bottom_tail_p90_shift_px
-                    + ORTHOGONAL_TAIL_MAX_REGRESSION_PX
-                    and candidate_pixel_rows.bottom_tail_worst_shift_px
-                    <= baseline_pixel_rows.bottom_tail_worst_shift_px
-                    + ORTHOGONAL_TAIL_MAX_REGRESSION_PX
-                )
-            )
-            if pixel_tail_safe:
-                orthogonal_bottom_tail_verdict = "passed"
-            elif pixel_tail_improved:
-                orthogonal_bottom_tail_verdict = "improved_review"
-            elif pixel_tail_available:
-                orthogonal_bottom_tail_verdict = "failed"
-            else:
-                orthogonal_bottom_tail_verdict = "insufficient"
-
-            vertical_required = bool(estimate.separator_point_count >= 7)
-            vertical_safe = True
-            if vertical_required:
-                before_separator = separator_track_points(
-                    working,
-                    working_polygons,
-                    settings,
-                )
-                after_separator = separator_track_points(
-                    candidate_image,
-                    candidate_polygons,
-                    settings,
-                )
-                (
-                    before_separator_count,
-                    before_separator_span,
-                ) = _separator_vertical_span(before_separator)
-                (
-                    after_separator_count,
-                    after_separator_span,
-                ) = _separator_vertical_span(after_separator)
-                orthogonal_before_separator_span_px = float(
-                    before_separator_span
-                )
-                orthogonal_after_separator_span_px = float(
-                    after_separator_span
-                )
-                vertical_limit = max(
-                    ORTHOGONAL_VERTICAL_MAX_SPAN_MIN_PX,
-                    working.width
-                    * ORTHOGONAL_VERTICAL_MAX_SPAN_WIDTH_RATIO,
-                )
-                vertical_safe = bool(
-                    before_separator_count >= 7
-                    and after_separator_count >= 7
-                    and after_separator_span <= vertical_limit
-                )
-                orthogonal_vertical_verdict = (
-                    "passed" if vertical_safe else "failed"
-                )
-            else:
-                orthogonal_vertical_verdict = "not_required"
-
-            header_rule_required = bool(
-                estimate.horizontal_rule_point_count >= 7
-            )
-            header_rule_safe = True
-            if header_rule_required:
-                (
-                    after_rule_count,
-                    after_rule_angle,
-                    after_rule_residual,
-                    _after_rule_y,
-                ) = horizontal_rule_metrics(
-                    candidate_image,
-                    candidate_polygons,
-                    settings,
-                )
-                orthogonal_after_horizontal_rule_angle_deg = float(
-                    after_rule_angle
-                )
-                orthogonal_after_horizontal_rule_residual_px = float(
-                    after_rule_residual
-                )
-                header_residual_limit = max(
-                    HORIZONTAL_RULE_MAX_RESIDUAL_MIN_PX,
-                    candidate_image.width
-                    * HORIZONTAL_RULE_MAX_RESIDUAL_WIDTH_RATIO,
-                )
-                header_rule_safe = bool(
-                    after_rule_count >= 7
-                    and abs(float(after_rule_angle))
-                    <= HORIZONTAL_RULE_MAX_ANGLE_DEG
-                    and float(after_rule_residual)
-                    <= header_residual_limit
-                )
-                orthogonal_horizontal_rule_verdict = (
-                    "passed" if header_rule_safe else "failed"
-                )
-            else:
-                orthogonal_horizontal_rule_verdict = "not_required"
-
-            body_geometry_safe = bool(
-                (
-                    pixel_driven
-                    and pixel_row_available
-                    and (pixel_row_safe or pixel_row_improved)
-                    and pixel_tail_retainable
-                )
-                or (
-                    (not pixel_driven or not pixel_row_available)
-                    and horizontal_improved
-                    and tail_safe
-                )
-            )
-            actual_improved = bool(
-                body_geometry_safe
-                and vertical_safe
-                and header_rule_safe
-            )
-            if not actual_improved:
-                if (
-                    pixel_driven
-                    and pixel_tail_available
-                    and not pixel_tail_retainable
-                ):
-                    reason = (
-                        "正文页尾像素行验收未通过"
-                        f"（P90 {candidate_pixel_rows.bottom_tail_p90_shift_px:.1f}px，"
-                        f"最差 {candidate_pixel_rows.bottom_tail_worst_shift_px:.1f}px）"
-                    )
-                elif (
-                    pixel_driven
-                    and pixel_row_available
-                    and not (pixel_row_safe or pixel_row_improved)
-                ):
-                    reason = (
-                        "正文像素行曲率验收未通过"
-                        f"（P90 {candidate_pixel_rows.p90_shift_px:.1f}px，"
-                        f"最差 {candidate_pixel_rows.worst_shift_px:.1f}px）"
-                    )
-                elif not tail_safe:
-                    reason = (
-                        "正文页首/页尾局部验收未通过"
-                        f"（最差尾部P90 "
-                        f"{float(getattr(candidate_audit, 'after_worst_tail_p90_abs_deg', 0.0)):.2f}°）"
-                    )
-                elif not horizontal_improved:
-                    reason = "正文水平验收未通过"
-                elif not header_rule_safe:
-                    reason = "页眉横线验收未通过"
-                else:
-                    reason = "实体竖线验收未通过"
-                warnings.append(
-                    f"正交网格候选{reason}，"
-                    f"正文水平质量分 {baseline_score:.2f}→{actual_score:.2f}"
-                    + (
-                        "，像素行位移P90 "
-                        f"{baseline_pixel_rows.p90_shift_px:.1f}px→"
-                        f"{candidate_pixel_rows.p90_shift_px:.1f}px"
-                        if pixel_row_available else ""
-                    )
-                    + (
-                        "，页尾像素行P90 "
-                        f"{baseline_pixel_rows.bottom_tail_p90_shift_px:.1f}px→"
-                        f"{candidate_pixel_rows.bottom_tail_p90_shift_px:.1f}px"
-                        if pixel_tail_available else ""
-                    )
-                    + (
-                        "，页眉横线 "
-                        f"{orthogonal_before_horizontal_rule_angle_deg:+.2f}°→"
-                        f"{orthogonal_after_horizontal_rule_angle_deg:+.2f}°"
-                        if header_rule_required else ""
-                    )
-                    + (
-                        "，竖线X跨度 "
-                        f"{orthogonal_before_separator_span_px:.1f}px→"
-                        f"{orthogonal_after_separator_span_px:.1f}px"
-                        if vertical_required else ""
-                    )
-                    + "，已回退。"
-                )
-                break
-
-            working = candidate_image
-            working_polygons = [
-                np.asarray(poly, dtype=float)
-                for poly in candidate_polygons
-            ]
-            orthogonal_applied = True
-            orthogonal_passes += 1
-            orthogonal_steps.append(
-                _orthogonal_step_payload(estimate, float(row_gain))
-            )
-            orthogonal_row_gain = float(row_gain)
-            orthogonal_reference_x = float(estimate.reference_x)
-            orthogonal_y_knots = tuple(estimate.y_knots)
-            orthogonal_angle_knots_deg = tuple(estimate.angle_knots_deg)
-            orthogonal_x_knots = tuple(estimate.x_knots)
-            orthogonal_row_grid_rows = int(estimate.row_grid_rows)
-            orthogonal_row_grid_cols = int(estimate.row_grid_cols)
-            orthogonal_row_angle_grid_deg = tuple(
-                estimate.row_angle_grid_deg
-            )
-            orthogonal_row_displacement_grid_px = tuple(
-                estimate.row_displacement_grid_px
-            )
-            orthogonal_separator_y_knots = tuple(
-                estimate.separator_y_knots
-            )
-            orthogonal_separator_shift_knots_px = tuple(
-                estimate.separator_shift_knots_px
-            )
-            orthogonal_after_quality_score = float(actual_score)
-            if pixel_driven and pixel_row_available:
-                if (
-                    orthogonal_pixel_row_verdict == "passed"
-                    and (
-                        not pixel_tail_available
-                        or orthogonal_bottom_tail_verdict == "passed"
-                    )
-                ):
-                    orthogonal_alignment_verdict = "passed"
-                elif (
-                    orthogonal_pixel_row_verdict
-                    in {"passed", "improved_review"}
-                    and (
-                        not pixel_tail_available
-                        or orthogonal_bottom_tail_verdict
-                        in {"passed", "improved_review"}
-                    )
-                ):
-                    orthogonal_alignment_verdict = "improved_review"
-                else:
-                    orthogonal_alignment_verdict = "failed"
-            else:
-                orthogonal_alignment_verdict = str(actual_verdict)
-            geometry_strength = max(
-                geometry_strength,
-                estimate.max_vertical_shift_px * float(row_gain),
-                estimate.max_horizontal_shift_px,
-            )
-            actual_geometry_mode = "orthogonal"
-            advanced_redetected = True
-            method_parts.append("orthogonal_dewarp")
-            if orthogonal_passes > 1:
-                method_parts.append("orthogonal_residual_pass")
-
-            # Stop as soon as the physical row geometry is truly straight.
-            # Otherwise an accepted improved_review result becomes the input
-            # to another fresh measurement pass (0012-type pages). Because
-            # working/working_polygons were already updated above, a later
-            # rejected pass leaves the previous accepted result intact.
-            if (
-                pixel_driven
-                and pixel_row_available
-                and orthogonal_pixel_row_verdict == "passed"
-                and (
-                    not pixel_tail_available
-                    or orthogonal_bottom_tail_verdict == "passed"
-                )
-            ):
-                break
-            if (
-                not pixel_driven
-                and actual_verdict == "passed"
-            ):
-                break
-
-    # Re-audit the actual retained pixels after all accepted/rejected
-    # attempts. A later rejected residual pass must not overwrite diagnostics
-    # for the earlier accepted page.
-    if orthogonal_applied and working_polygons:
-        try:
-            retained_pixel_rows = audit_pixel_row_profiles(
-                working,
-                working_polygons,
-                settings,
-            )
-            if retained_pixel_rows.sample_count >= 8:
-                orthogonal_pixel_row_sample_count = int(
-                    retained_pixel_rows.sample_count
-                )
-                if orthogonal_initial_pixel_row_available:
-                    orthogonal_before_pixel_row_p90_px = float(
-                        orthogonal_initial_pixel_row_p90_px
-                    )
-                    orthogonal_before_pixel_row_worst_px = float(
-                        orthogonal_initial_pixel_row_worst_px
-                    )
-                orthogonal_after_pixel_row_p90_px = float(
-                    retained_pixel_rows.p90_shift_px
-                )
-                orthogonal_after_pixel_row_worst_px = float(
-                    retained_pixel_rows.worst_shift_px
-                )
-                orthogonal_bottom_tail_sample_count = int(
-                    retained_pixel_rows.bottom_tail_sample_count
-                )
-                if orthogonal_initial_bottom_tail_available:
-                    orthogonal_before_bottom_tail_p90_px = float(
-                        orthogonal_initial_bottom_tail_p90_px
-                    )
-                    orthogonal_before_bottom_tail_worst_px = float(
-                        orthogonal_initial_bottom_tail_worst_px
-                    )
-                orthogonal_after_bottom_tail_p90_px = float(
-                    retained_pixel_rows.bottom_tail_p90_shift_px
-                )
-                orthogonal_after_bottom_tail_worst_px = float(
-                    retained_pixel_rows.bottom_tail_worst_shift_px
-                )
-                retained_safe = bool(
-                    retained_pixel_rows.p90_shift_px
-                    <= PIXEL_ROW_PROFILE_P90_MAX_PX
-                    and retained_pixel_rows.worst_shift_px
-                    <= PIXEL_ROW_PROFILE_WORST_MAX_PX
-                )
-                retained_improved = bool(
-                    orthogonal_initial_pixel_row_available
-                    and orthogonal_initial_pixel_row_p90_px > 1e-6
-                    and retained_pixel_rows.p90_shift_px
-                    <= orthogonal_initial_pixel_row_p90_px * 0.70
-                    and retained_pixel_rows.worst_shift_px
-                    <= max(
-                        PIXEL_ROW_PROFILE_WORST_MAX_PX,
-                        orthogonal_initial_pixel_row_worst_px * 0.80,
-                    )
-                )
-                if retained_safe:
-                    orthogonal_pixel_row_verdict = "passed"
-                elif retained_improved:
-                    orthogonal_pixel_row_verdict = "improved_review"
-                else:
-                    orthogonal_pixel_row_verdict = "failed"
-
-                retained_tail_available = bool(
-                    retained_pixel_rows.bottom_tail_sample_count >= 2
-                    and retained_pixel_rows.bottom_tail_valid_column_count >= 1
-                )
-                retained_tail_safe = bool(
-                    retained_tail_available
-                    and retained_pixel_rows.bottom_tail_p90_shift_px
-                    <= PIXEL_ROW_BOTTOM_TAIL_P90_MAX_PX
-                    and retained_pixel_rows.bottom_tail_worst_shift_px
-                    <= PIXEL_ROW_BOTTOM_TAIL_WORST_MAX_PX
-                )
-                retained_tail_improved = bool(
-                    retained_tail_available
-                    and orthogonal_initial_bottom_tail_available
-                    and orthogonal_initial_bottom_tail_p90_px > 1e-6
-                    and retained_pixel_rows.bottom_tail_p90_shift_px
-                    <= orthogonal_initial_bottom_tail_p90_px
-                    * ORTHOGONAL_TAIL_PROGRESS_RATIO
-                    and retained_pixel_rows.bottom_tail_worst_shift_px
-                    <= orthogonal_initial_bottom_tail_worst_px
-                    + ORTHOGONAL_TAIL_MAX_REGRESSION_PX
-                )
-                if retained_tail_safe:
-                    orthogonal_bottom_tail_verdict = "passed"
-                elif retained_tail_improved:
-                    orthogonal_bottom_tail_verdict = "improved_review"
-                elif retained_tail_available:
-                    orthogonal_bottom_tail_verdict = "failed"
-                else:
-                    orthogonal_bottom_tail_verdict = "insufficient"
-
-                if (
-                    orthogonal_pixel_row_verdict == "passed"
-                    and (
-                        not retained_tail_available
-                        or orthogonal_bottom_tail_verdict == "passed"
-                    )
-                ):
-                    orthogonal_alignment_verdict = "passed"
-                elif (
-                    orthogonal_pixel_row_verdict
-                    in {"passed", "improved_review"}
-                    and (
-                        not retained_tail_available
-                        or orthogonal_bottom_tail_verdict
-                        in {"passed", "improved_review"}
-                    )
-                ):
-                    orthogonal_alignment_verdict = "improved_review"
-                else:
-                    orthogonal_alignment_verdict = "failed"
-        except Exception as exc:
-            warnings.append(
-                f"最终正交像素行复检不可用：{exc}"
-            )
-
-    if (
-        requested_geometry_mode == "auto"
-        and line_geometry.separator_curve_reliable
-        and not orthogonal_applied
-    ):
-        warnings.append(
-            "检测到可靠非线性弯曲，但正交网格未能通过闭环验收；"
-            "已保留前一步结果，可手动选择UVDoc复核。"
-        )
-
-    # Advanced transforms change the page geometry. Re-run TextDetection on the
-    # corrected image before final structural cropping. If that second pass
-    # fails, the mathematically transformed original polygons remain a safe
-    # fallback and preserve non-destructive export.
-    final_polygons = working_polygons
-    if (
-        polygons
-        and actual_geometry_mode in {"manual_perspective", "perspective", "uvdoc"}
-        and not advanced_redetected
-    ):
-        try:
-            redetected = detect_text_polygons(working, settings)
-            if len(redetected) >= 4:
-                final_polygons = redetected
-                method_parts.append("redetect")
-            else:
-                warnings.append("高级纠正后文本框过少，最终裁边沿用变换后的原检测框。")
-        except Exception as exc:
-            warnings.append(f"高级纠正后版面复检失败，沿用变换后的原检测框：{exc}")
-
-    final_alignment_row_count = 0
-    final_alignment_valid_column_count = 0
-    final_alignment_edge_pair_count = 0
-    final_alignment_top_edge_p90_abs_deg = 0.0
-    final_alignment_bottom_edge_p90_abs_deg = 0.0
-    final_alignment_edge_pair_delta_p90_deg = 0.0
-    final_alignment_worst_edge_deg = 0.0
-    final_alignment_worst_region_deg = 0.0
-    final_alignment_worst_tail_p90_abs_deg = 0.0
-    final_alignment_column_top_tail_p90_abs_deg: tuple[float, ...] = ()
-    final_alignment_column_bottom_tail_p90_abs_deg: tuple[float, ...] = ()
-    final_alignment_trend_deg = 0.0
-    final_alignment_worst_column_trend_deg = 0.0
-    final_alignment_quality_score = 0.0
-    final_alignment_verdict = "insufficient"
-    if (
-        final_polygons
-        and not str(settings.layout_writing_mode or "horizontal-tb").startswith(
-            "vertical"
-        )
-    ):
-        try:
-            final_audit = audit_horizontal_alignment(
-                final_polygons,
-                final_polygons,
-                size=working.size,
-                settings=settings,
-            )
-            final_alignment_row_count = int(final_audit.row_count)
-            final_alignment_valid_column_count = int(
-                final_audit.valid_column_count
-            )
-            final_alignment_edge_pair_count = int(final_audit.edge_pair_count)
-            final_alignment_top_edge_p90_abs_deg = float(
-                final_audit.after_top_edge_p90_abs_deg
-            )
-            final_alignment_bottom_edge_p90_abs_deg = float(
-                final_audit.after_bottom_edge_p90_abs_deg
-            )
-            final_alignment_edge_pair_delta_p90_deg = float(
-                final_audit.after_edge_pair_delta_p90_deg
-            )
-            final_alignment_worst_edge_deg = float(
-                final_audit.after_worst_edge_deg
-            )
-            final_alignment_worst_region_deg = float(
-                final_audit.after_worst_region_deg
-            )
-            final_alignment_worst_tail_p90_abs_deg = float(
-                getattr(final_audit, "after_worst_tail_p90_abs_deg", 0.0)
-            )
-            final_alignment_column_top_tail_p90_abs_deg = tuple(
-                float(v)
-                for v in getattr(
-                    final_audit,
-                    "after_column_top_tail_p90_abs_deg",
-                    (),
-                )
-            )
-            final_alignment_column_bottom_tail_p90_abs_deg = tuple(
-                float(v)
-                for v in getattr(
-                    final_audit,
-                    "after_column_bottom_tail_p90_abs_deg",
-                    (),
-                )
-            )
-            final_alignment_trend_deg = float(final_audit.after_trend_deg)
-            final_alignment_worst_column_trend_deg = max(
-                [abs(float(final_audit.after_trend_deg))]
-                + [
-                    abs(float(value))
-                    for value in final_audit.after_column_trends_deg
-                ]
-            )
-            (
-                final_alignment_verdict,
-                final_alignment_quality_score,
-            ) = _absolute_horizontal_quality(final_audit)
-            if final_alignment_verdict == "failed":
-                warnings.append(
-                    "成品双边缘水平验收未通过："
-                    f"上缘P90 {final_alignment_top_edge_p90_abs_deg:.2f}°，"
-                    f"下缘P90 {final_alignment_bottom_edge_p90_abs_deg:.2f}°，"
-                    "上下缘差P90 "
-                    f"{final_alignment_edge_pair_delta_p90_deg:.2f}°，"
-                    f"最差区域 {final_alignment_worst_region_deg:.2f}°，"
-                    "页首/页尾最差P90 "
-                    f"{final_alignment_worst_tail_p90_abs_deg:.2f}°，"
-                    "最差栏趋势 "
-                    f"{final_alignment_worst_column_trend_deg:.2f}°。"
-                )
-            elif (
-                final_alignment_verdict == "insufficient"
-                and actual_geometry_mode == "uvdoc"
-            ):
-                warnings.append(
-                    "UVDoc 展平后有效双边缘文本行不足，无法完成最终水平验收。"
-                )
-        except Exception as exc:
-            if actual_geometry_mode == "uvdoc":
-                warnings.append(f"UVDoc 展平后水平验收不可用：{exc}")
-
-    layout_box: tuple[int, int, int, int] | None = None
-    if final_polygons:
-        try:
-            layout_box, layout_estimate = _layout_content_box_from_polygons(
-                final_polygons, width, height, settings,
-            )
-            layout_source_boxes = int(layout_estimate.source_boxes)
-        except Exception as exc:
-            warnings.append(f"纠正后结构裁边失败，已使用投影回退：{exc}")
-
-    if layout_box is not None:
-        raw_content_box = layout_box
-        crop_box = _expand_box_px(
-            raw_content_box, width, height, safety_margin_px,
-        )
-    else:
-        if method_parts[0] != "projection_fallback":
-            method_parts.insert(0, "projection_fallback")
-        raw_content_box = _projection_content_box(working, settings)
-        crop_box = _expand_box_px(
-            raw_content_box, width, height, safety_margin_px,
-        )
-
-    text_box = _rotated_text_box(
-        final_polygons, width, height, 0.0,
-    ) if final_polygons else None
-
-    x0, y0, x1, y1 = crop_box
-    retained_ratio = max(
-        0.0,
-        min(1.0, ((x1 - x0) * (y1 - y0)) / float(width * height)),
+    # Re-detect on the actual perspective-corrected pixels before the
+    # orthogonal normalizer; retain transformed boxes on failure.
+    post_perspective = _geometry_stages.redetect_after_perspective(
+        working, working_polygons, settings,
+        requested_geometry_mode=requested_geometry_mode,
+        actual_geometry_mode=actual_geometry_mode,
+        text_detector=detect_text_polygons,
+        min_boxes=POST_PERSPECTIVE_REDETECT_MIN_BOXES,
+        warnings=warnings, method_parts=method_parts,
     )
+    working_polygons = post_perspective.polygons
+    advanced_redetected = post_perspective.redetected
 
-    if angle_samples and angle_mad > 0.65:
-        warnings.append(f"文本框倾斜角离散较大（MAD {angle_mad:.2f}°）。")
-    if abs(correction) > 3.0:
-        warnings.append(f"页面倾斜较大（{correction:+.2f}°），建议人工确认。")
-    if polygons and len(polygons) < 8:
-        warnings.append(f"有效文本框仅 {len(polygons)} 个，建议人工确认裁边。")
-    if retained_ratio < 0.45:
-        warnings.append(f"仅保留页面 {retained_ratio * 100:.1f}% 面积，裁剪幅度较大。")
-    if retained_ratio > 0.975:
-        warnings.append(f"保留页面 {retained_ratio * 100:.1f}% 面积，几乎未裁边。")
+    orthogonal_run = _orthogonal_pipeline.run_orthogonal_pipeline(
+        working, working_polygons, settings,
+        requested_geometry_mode=requested_geometry_mode,
+        actual_geometry_mode=actual_geometry_mode,
+        geometry_strength=geometry_strength,
+        advanced_redetected=advanced_redetected,
+        line_geometry=line_geometry,
+        warnings=warnings, method_parts=method_parts,
+        runtime=_orthogonal_pipeline.OrthogonalRuntime(
+        estimate_orthogonal_warp=estimate_orthogonal_warp,
+        _orthogonal_safe_gain_cap=_orthogonal_safe_gain_cap,
+        transform_polygons_orthogonal=transform_polygons_orthogonal,
+        audit_text_scale_stability=audit_text_scale_stability,
+        audit_horizontal_alignment=audit_horizontal_alignment,
+        _absolute_horizontal_quality=_absolute_horizontal_quality,
+        _choose_orthogonal_candidate=_choose_orthogonal_candidate,
+        apply_orthogonal_warp_image=apply_orthogonal_warp_image,
+        detect_text_polygons=detect_text_polygons,
+        audit_pixel_row_profiles=audit_pixel_row_profiles,
+        separator_track_points=separator_track_points,
+        _separator_vertical_span=_separator_vertical_span,
+        horizontal_rule_metrics=horizontal_rule_metrics,
+        _orthogonal_step_payload=_orthogonal_step_payload,
+        ORTHOGONAL_MAX_AUTO_PASSES=ORTHOGONAL_MAX_AUTO_PASSES,
+        ORTHOGONAL_AUTO_MIN_CONFIDENCE=ORTHOGONAL_AUTO_MIN_CONFIDENCE,
+        ORTHOGONAL_MIN_SAFE_GAIN=ORTHOGONAL_MIN_SAFE_GAIN,
+        ORTHOGONAL_AUTO_MIN_SCORE_IMPROVEMENT=ORTHOGONAL_AUTO_MIN_SCORE_IMPROVEMENT,
+        HORIZONTAL_ALIGNMENT_MAX_TAIL_DEG=HORIZONTAL_ALIGNMENT_MAX_TAIL_DEG,
+        PIXEL_ROW_PROFILE_P90_MAX_PX=PIXEL_ROW_PROFILE_P90_MAX_PX,
+        PIXEL_ROW_PROFILE_WORST_MAX_PX=PIXEL_ROW_PROFILE_WORST_MAX_PX,
+        PIXEL_ROW_BOTTOM_TAIL_P90_MAX_PX=PIXEL_ROW_BOTTOM_TAIL_P90_MAX_PX,
+        PIXEL_ROW_BOTTOM_TAIL_WORST_MAX_PX=PIXEL_ROW_BOTTOM_TAIL_WORST_MAX_PX,
+        ORTHOGONAL_TAIL_PROGRESS_RATIO=ORTHOGONAL_TAIL_PROGRESS_RATIO,
+        ORTHOGONAL_TAIL_MAX_REGRESSION_PX=ORTHOGONAL_TAIL_MAX_REGRESSION_PX,
+        ORTHOGONAL_VERTICAL_MAX_SPAN_MIN_PX=ORTHOGONAL_VERTICAL_MAX_SPAN_MIN_PX,
+        ORTHOGONAL_VERTICAL_MAX_SPAN_WIDTH_RATIO=ORTHOGONAL_VERTICAL_MAX_SPAN_WIDTH_RATIO,
+        HORIZONTAL_RULE_MAX_RESIDUAL_MIN_PX=HORIZONTAL_RULE_MAX_RESIDUAL_MIN_PX,
+        HORIZONTAL_RULE_MAX_RESIDUAL_WIDTH_RATIO=HORIZONTAL_RULE_MAX_RESIDUAL_WIDTH_RATIO,
+        HORIZONTAL_RULE_MAX_ANGLE_DEG=HORIZONTAL_RULE_MAX_ANGLE_DEG,
+        ),
+    )
+    working = orthogonal_run.working
+    working_polygons = orthogonal_run.working_polygons
+    geometry_strength = orthogonal_run.geometry_strength
+    actual_geometry_mode = orthogonal_run.actual_geometry_mode
+    advanced_redetected = orthogonal_run.advanced_redetected
+    retained_pixels = orthogonal_run.retained_pixels
+    orthogonal_applied = orthogonal_run.orthogonal_applied
+    orthogonal_passes = orthogonal_run.orthogonal_passes
+    orthogonal_steps = orthogonal_run.orthogonal_steps
+    orthogonal_row_count = orthogonal_run.orthogonal_row_count
+    orthogonal_valid_column_count = orthogonal_run.orthogonal_valid_column_count
+    orthogonal_separator_point_count = orthogonal_run.orthogonal_separator_point_count
+    orthogonal_row_gain = orthogonal_run.orthogonal_row_gain
+    orthogonal_reference_x = orthogonal_run.orthogonal_reference_x
+    orthogonal_y_knots = orthogonal_run.orthogonal_y_knots
+    orthogonal_angle_knots_deg = orthogonal_run.orthogonal_angle_knots_deg
+    orthogonal_x_knots = orthogonal_run.orthogonal_x_knots
+    orthogonal_row_grid_rows = orthogonal_run.orthogonal_row_grid_rows
+    orthogonal_row_grid_cols = orthogonal_run.orthogonal_row_grid_cols
+    orthogonal_row_angle_grid_deg = orthogonal_run.orthogonal_row_angle_grid_deg
+    orthogonal_row_displacement_grid_px = orthogonal_run.orthogonal_row_displacement_grid_px
+    orthogonal_separator_y_knots = orthogonal_run.orthogonal_separator_y_knots
+    orthogonal_separator_shift_knots_px = orthogonal_run.orthogonal_separator_shift_knots_px
+    orthogonal_horizontal_rule_point_count = orthogonal_run.orthogonal_horizontal_rule_point_count
+    orthogonal_horizontal_rule_y = orthogonal_run.orthogonal_horizontal_rule_y
+    orthogonal_before_horizontal_rule_angle_deg = orthogonal_run.orthogonal_before_horizontal_rule_angle_deg
+    orthogonal_after_horizontal_rule_angle_deg = orthogonal_run.orthogonal_after_horizontal_rule_angle_deg
+    orthogonal_before_horizontal_rule_residual_px = orthogonal_run.orthogonal_before_horizontal_rule_residual_px
+    orthogonal_after_horizontal_rule_residual_px = orthogonal_run.orthogonal_after_horizontal_rule_residual_px
+    orthogonal_horizontal_rule_verdict = orthogonal_run.orthogonal_horizontal_rule_verdict
+    orthogonal_pixel_angle_sample_count = orthogonal_run.orthogonal_pixel_angle_sample_count
+    orthogonal_pixel_angle_used_count = orthogonal_run.orthogonal_pixel_angle_used_count
+    orthogonal_pixel_angle_confidence = orthogonal_run.orthogonal_pixel_angle_confidence
+    orthogonal_pixel_row_sample_count = orthogonal_run.orthogonal_pixel_row_sample_count
+    orthogonal_before_pixel_row_p90_px = orthogonal_run.orthogonal_before_pixel_row_p90_px
+    orthogonal_after_pixel_row_p90_px = orthogonal_run.orthogonal_after_pixel_row_p90_px
+    orthogonal_before_pixel_row_worst_px = orthogonal_run.orthogonal_before_pixel_row_worst_px
+    orthogonal_after_pixel_row_worst_px = orthogonal_run.orthogonal_after_pixel_row_worst_px
+    orthogonal_pixel_row_verdict = orthogonal_run.orthogonal_pixel_row_verdict
+    orthogonal_bottom_tail_sample_count = orthogonal_run.orthogonal_bottom_tail_sample_count
+    orthogonal_before_bottom_tail_p90_px = orthogonal_run.orthogonal_before_bottom_tail_p90_px
+    orthogonal_after_bottom_tail_p90_px = orthogonal_run.orthogonal_after_bottom_tail_p90_px
+    orthogonal_before_bottom_tail_worst_px = orthogonal_run.orthogonal_before_bottom_tail_worst_px
+    orthogonal_after_bottom_tail_worst_px = orthogonal_run.orthogonal_after_bottom_tail_worst_px
+    orthogonal_bottom_tail_verdict = orthogonal_run.orthogonal_bottom_tail_verdict
+    orthogonal_safe_gain_cap = orthogonal_run.orthogonal_safe_gain_cap
+    orthogonal_initial_pixel_row_p90_px = orthogonal_run.orthogonal_initial_pixel_row_p90_px
+    orthogonal_initial_pixel_row_worst_px = orthogonal_run.orthogonal_initial_pixel_row_worst_px
+    orthogonal_initial_pixel_row_available = orthogonal_run.orthogonal_initial_pixel_row_available
+    orthogonal_initial_bottom_tail_p90_px = orthogonal_run.orthogonal_initial_bottom_tail_p90_px
+    orthogonal_initial_bottom_tail_worst_px = orthogonal_run.orthogonal_initial_bottom_tail_worst_px
+    orthogonal_initial_bottom_tail_available = orthogonal_run.orthogonal_initial_bottom_tail_available
+    orthogonal_confidence = orthogonal_run.orthogonal_confidence
+    orthogonal_column_spread_deg = orthogonal_run.orthogonal_column_spread_deg
+    orthogonal_max_row_angle_deg = orthogonal_run.orthogonal_max_row_angle_deg
+    orthogonal_row_angle_span_deg = orthogonal_run.orthogonal_row_angle_span_deg
+    orthogonal_max_horizontal_shift_px = orthogonal_run.orthogonal_max_horizontal_shift_px
+    orthogonal_max_vertical_shift_px = orthogonal_run.orthogonal_max_vertical_shift_px
+    orthogonal_max_scale_deviation = orthogonal_run.orthogonal_max_scale_deviation
+    orthogonal_before_quality_score = orthogonal_run.orthogonal_before_quality_score
+    orthogonal_after_quality_score = orthogonal_run.orthogonal_after_quality_score
+    orthogonal_before_separator_span_px = orthogonal_run.orthogonal_before_separator_span_px
+    orthogonal_after_separator_span_px = orthogonal_run.orthogonal_after_separator_span_px
+    orthogonal_vertical_verdict = orthogonal_run.orthogonal_vertical_verdict
+    orthogonal_alignment_verdict = orthogonal_run.orthogonal_alignment_verdict
 
-    evidence_boxes = layout_source_boxes or len(final_polygons) or len(polygons)
-    confidence = min(1.0, evidence_boxes / 40.0)
-    if angle_samples:
-        confidence *= max(0.25, 1.0 - min(1.0, angle_mad / 1.5))
-    else:
-        confidence *= 0.45
-    if "projection_fallback" in method_parts:
-        confidence *= 0.55
-    confidence = max(0.0, min(1.0, confidence))
-    status = "review" if warnings or confidence < 0.45 else "normal"
+    finalization = _finalization.finalize_preprocess_page(
+        working, settings,
+        source_size=(width, height),
+        polygons=polygons, working_polygons=working_polygons,
+        actual_geometry_mode=actual_geometry_mode,
+        advanced_redetected=advanced_redetected,
+        safety_margin_px=safety_margin_px,
+        angle_samples=angle_samples, angle_mad=angle_mad, correction=correction,
+        warnings=warnings, method_parts=method_parts,
+        text_detector=detect_text_polygons,
+        horizontal_auditor=audit_horizontal_alignment,
+        quality_evaluator=_absolute_horizontal_quality,
+        layout_bounds=_layout_content_box_from_polygons,
+        projection_bounds=_projection_content_box,
+        box_expander=_expand_box_px,
+        text_bounds=_rotated_text_box,
+    )
 
     return PreprocessAnalysis(
         source_width=width,
@@ -2956,15 +592,15 @@ def analyze_preprocess_page(
         source_header_rule_residual_px=round(
             float(source_header_rule_residual_px), 3
         ),
-        crop_box=crop_box,
-        raw_content_box=raw_content_box,
-        text_box=text_box,
-        source_boxes=evidence_boxes,
+        crop_box=finalization.crop_box,
+        raw_content_box=finalization.raw_content_box,
+        text_box=finalization.text_box,
+        source_boxes=finalization.evidence_boxes,
         angle_samples=angle_samples,
         angle_mad_deg=round(float(angle_mad), 4),
-        retained_ratio=retained_ratio,
-        confidence=confidence,
-        status=status,
+        retained_ratio=finalization.retained_ratio,
+        confidence=finalization.confidence,
+        status=finalization.status,
         method="+".join(dict.fromkeys(method_parts)),
         warnings=tuple(warnings),
         safety_margin_px=max(0, int(safety_margin_px)),
@@ -3222,40 +858,40 @@ def analyze_preprocess_page(
             float(orthogonal_pixel_angle_confidence), 6
         ),
         orthogonal_pixel_row_sample_count=int(
-            orthogonal_pixel_row_sample_count
+            retained_pixels.row_sample_count
         ),
         orthogonal_before_pixel_row_p90_px=round(
-            float(orthogonal_before_pixel_row_p90_px), 3
+            float(retained_pixels.before_row_p90_px), 3
         ),
         orthogonal_after_pixel_row_p90_px=round(
-            float(orthogonal_after_pixel_row_p90_px), 3
+            float(retained_pixels.after_row_p90_px), 3
         ),
         orthogonal_before_pixel_row_worst_px=round(
-            float(orthogonal_before_pixel_row_worst_px), 3
+            float(retained_pixels.before_row_worst_px), 3
         ),
         orthogonal_after_pixel_row_worst_px=round(
-            float(orthogonal_after_pixel_row_worst_px), 3
+            float(retained_pixels.after_row_worst_px), 3
         ),
         orthogonal_pixel_row_verdict=str(
-            orthogonal_pixel_row_verdict
+            retained_pixels.row_verdict
         ),
         orthogonal_bottom_tail_sample_count=int(
-            orthogonal_bottom_tail_sample_count
+            retained_pixels.tail_sample_count
         ),
         orthogonal_before_bottom_tail_p90_px=round(
-            float(orthogonal_before_bottom_tail_p90_px), 3
+            float(retained_pixels.before_tail_p90_px), 3
         ),
         orthogonal_after_bottom_tail_p90_px=round(
-            float(orthogonal_after_bottom_tail_p90_px), 3
+            float(retained_pixels.after_tail_p90_px), 3
         ),
         orthogonal_before_bottom_tail_worst_px=round(
-            float(orthogonal_before_bottom_tail_worst_px), 3
+            float(retained_pixels.before_tail_worst_px), 3
         ),
         orthogonal_after_bottom_tail_worst_px=round(
-            float(orthogonal_after_bottom_tail_worst_px), 3
+            float(retained_pixels.after_tail_worst_px), 3
         ),
         orthogonal_bottom_tail_verdict=str(
-            orthogonal_bottom_tail_verdict
+            retained_pixels.tail_verdict
         ),
         orthogonal_safe_gain_cap=round(
             float(orthogonal_safe_gain_cap), 6
@@ -3293,47 +929,47 @@ def analyze_preprocess_page(
         ),
         orthogonal_vertical_verdict=str(orthogonal_vertical_verdict),
         orthogonal_alignment_verdict=str(
-            orthogonal_alignment_verdict
+            retained_pixels.alignment_verdict
         ),
-        final_alignment_row_count=int(final_alignment_row_count),
+        final_alignment_row_count=int(finalization.final_alignment_row_count),
         final_alignment_valid_column_count=int(
-            final_alignment_valid_column_count
+            finalization.final_alignment_valid_column_count
         ),
-        final_alignment_edge_pair_count=int(final_alignment_edge_pair_count),
+        final_alignment_edge_pair_count=int(finalization.final_alignment_edge_pair_count),
         final_alignment_top_edge_p90_abs_deg=round(
-            float(final_alignment_top_edge_p90_abs_deg), 4
+            float(finalization.final_alignment_top_edge_p90_abs_deg), 4
         ),
         final_alignment_bottom_edge_p90_abs_deg=round(
-            float(final_alignment_bottom_edge_p90_abs_deg), 4
+            float(finalization.final_alignment_bottom_edge_p90_abs_deg), 4
         ),
         final_alignment_edge_pair_delta_p90_deg=round(
-            float(final_alignment_edge_pair_delta_p90_deg), 4
+            float(finalization.final_alignment_edge_pair_delta_p90_deg), 4
         ),
         final_alignment_worst_edge_deg=round(
-            float(final_alignment_worst_edge_deg), 4
+            float(finalization.final_alignment_worst_edge_deg), 4
         ),
         final_alignment_worst_region_deg=round(
-            float(final_alignment_worst_region_deg), 4
+            float(finalization.final_alignment_worst_region_deg), 4
         ),
         final_alignment_worst_tail_p90_abs_deg=round(
-            float(final_alignment_worst_tail_p90_abs_deg), 4
+            float(finalization.final_alignment_worst_tail_p90_abs_deg), 4
         ),
         final_alignment_column_top_tail_p90_abs_deg=tuple(
             round(float(v), 4)
-            for v in final_alignment_column_top_tail_p90_abs_deg
+            for v in finalization.final_alignment_column_top_tail_p90_abs_deg
         ),
         final_alignment_column_bottom_tail_p90_abs_deg=tuple(
             round(float(v), 4)
-            for v in final_alignment_column_bottom_tail_p90_abs_deg
+            for v in finalization.final_alignment_column_bottom_tail_p90_abs_deg
         ),
-        final_alignment_trend_deg=round(float(final_alignment_trend_deg), 4),
+        final_alignment_trend_deg=round(float(finalization.final_alignment_trend_deg), 4),
         final_alignment_worst_column_trend_deg=round(
-            float(final_alignment_worst_column_trend_deg), 4
+            float(finalization.final_alignment_worst_column_trend_deg), 4
         ),
         final_alignment_quality_score=round(
-            float(final_alignment_quality_score), 4
+            float(finalization.final_alignment_quality_score), 4
         ),
-        final_alignment_verdict=str(final_alignment_verdict),
+        final_alignment_verdict=str(finalization.final_alignment_verdict),
         line_geometry_rows=int(line_geometry.row_count),
         line_geometry_global_angle_deg=float(line_geometry.global_angle_deg),
         line_geometry_top_angle_deg=float(line_geometry.top_angle_deg),
@@ -3466,36 +1102,24 @@ def overlay_excluded_regions(
     fill: tuple[int, int, int, int] = PREVIEW_YELLOW,
     outline: tuple[int, int, int, int] = PREVIEW_OUTLINE,
 ) -> Image.Image:
-    base = normalize_page_rgb(image).convert("RGBA")
-    width, height = base.size
-    x0, y0, x1, y1 = (
-        max(0, min(width, int(crop_box[0]))),
-        max(0, min(height, int(crop_box[1]))),
-        max(0, min(width, int(crop_box[2]))),
-        max(0, min(height, int(crop_box[3]))),
+    return _rendering.overlay_excluded_regions(
+        image, crop_box, fill=fill, outline=outline,
+        normalizer=normalize_page_rgb,
     )
-    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay, "RGBA")
-    if y0 > 0:
-        draw.rectangle((0, 0, width, y0), fill=fill)
-    if y1 < height:
-        draw.rectangle((0, y1, width, height), fill=fill)
-    if x0 > 0 and y1 > y0:
-        draw.rectangle((0, y0, x0, y1), fill=fill)
-    if x1 < width and y1 > y0:
-        draw.rectangle((x1, y0, width, y1), fill=fill)
-    draw.rectangle((x0, y0, max(x0, x1 - 1), max(y0, y1 - 1)), outline=outline, width=3)
-    return Image.alpha_composite(base, overlay).convert("RGB")
 
 
 def review_image(image: Image.Image, analysis: PreprocessAnalysis) -> Image.Image:
-    corrected = geometry_corrected_image(image, analysis)
-    return overlay_excluded_regions(corrected, analysis.crop_box)
+    return _rendering.review_image(
+        image, analysis,
+        geometry_renderer=geometry_corrected_image, overlay_renderer=overlay_excluded_regions,
+    )
 
 
 def processed_image(image: Image.Image, analysis: PreprocessAnalysis) -> Image.Image:
-    corrected = geometry_corrected_image(image, analysis)
-    return corrected.crop(analysis.crop_box)
+    return _rendering.processed_image(
+        image, analysis,
+        geometry_renderer=geometry_corrected_image,
+    )
 
 
 def processed_image_with_canvas(
@@ -3503,39 +1127,10 @@ def processed_image_with_canvas(
     analysis: PreprocessAnalysis,
     canvas: OutputCanvasInfo | None = None,
 ) -> Image.Image:
-    content = processed_image(image, analysis)
-    if canvas is None or not canvas.enabled:
-        return content
-    # Never rescale the retained scan just to make it fit. The batch export
-    # resolves a canvas at least as large as every content crop; this local
-    # guard keeps direct callers safe as well.
-    width = max(
-        int(canvas.width),
-        content.width + canvas.margin_left + canvas.margin_right,
+    return _rendering.processed_image_with_canvas(
+        image, analysis, canvas,
+        content_renderer=processed_image, canvas_info_factory=output_canvas_info,
     )
-    height = max(
-        int(canvas.height),
-        content.height + canvas.margin_top + canvas.margin_bottom,
-    )
-    if width != canvas.width or height != canvas.height:
-        canvas = output_canvas_info(
-            analysis,
-            enabled=True,
-            mode=canvas.mode,
-            requested_width=canvas.requested_width,
-            requested_height=canvas.requested_height,
-            canvas_width=width,
-            canvas_height=height,
-            margin_top=canvas.margin_top,
-            margin_bottom=canvas.margin_bottom,
-            margin_left=canvas.margin_left,
-            margin_right=canvas.margin_right,
-            align_x=canvas.align_x,
-            align_y=canvas.align_y,
-        )
-    output = Image.new("RGB", (width, height), "white")
-    output.paste(content, (canvas.content_box[0], canvas.content_box[1]))
-    return output
 
 
 def preprocess_metadata_output_root(project_root: Path) -> Path:
@@ -3575,18 +1170,10 @@ def save_review_preview(
     *,
     max_long_side: int = 1400,
 ) -> Path:
-    with Image.open(page) as opened:
-        preview = review_image(opened, analysis)
-    scale = min(1.0, max(320, int(max_long_side)) / max(preview.size))
-    if scale < 1.0:
-        preview = preview.resize(
-            (max(1, round(preview.width * scale)), max(1, round(preview.height * scale))),
-            Image.Resampling.LANCZOS,
-        )
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    preview.save(destination, format="JPEG", quality=88, optimize=True)
-    return destination
+    return _rendering.save_review_preview(
+        page, analysis, destination, max_long_side=max_long_side,
+        review_renderer=review_image,
+    )
 
 
 def save_processed_page(
@@ -3596,17 +1183,9 @@ def save_processed_page(
     *,
     canvas: OutputCanvasInfo | None = None,
 ) -> Path:
-    with Image.open(page) as opened:
-        result = processed_image_with_canvas(opened, analysis, canvas)
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    suffix = destination.suffix.casefold()
-    if suffix in {".jpg", ".jpeg"}:
-        result.save(destination, quality=95, subsampling=0)
-    elif suffix in {".tif", ".tiff"}:
-        result.save(destination, compression="tiff_lzw")
-    else:
-        result.save(destination)
-    return destination
+    return _rendering.save_processed_page(
+        page, analysis, destination, canvas=canvas,
+        canvas_renderer=processed_image_with_canvas,
+    )
 
 

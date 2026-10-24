@@ -109,9 +109,8 @@ def test_rejected_selection_followup_event_does_not_restore_again() -> None:
 
 def test_selection_restore_avoids_empty_selection_and_duplicate_events() -> None:
     source = (ROOT / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
-    start = source.index("    def _set_page_list_selection(")
-    end = source.index("    def _select_page_from_lined_overlay(", start)
-    block = source[start:end]
+    page_source = (ROOT / "src/picture_capture/ui/page_index_workflow.py").read_text(encoding="utf-8")
+    block = page_source.split("def _set_page_list_selection(", 1)[1].split("\ndef _clear_lined_cell_overlays(", 1)[0]
     assert "stale = tuple(value for value in selected if value != iid)" in block
     assert "self.page_list.selection_remove(*stale)" in block
     assert "if iid not in selected:" in block
@@ -140,6 +139,7 @@ def test_change_page_uses_controller_async_request_before_core_load() -> None:
 
 def test_page_controller_wiring_keeps_picture_capture_app_compatibility_methods() -> None:
     app = (ROOT / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
+    project_session = (ROOT / "src/picture_capture/ui/project_session_workflow.py").read_text(encoding="utf-8")
     controller = (
         ROOT / "src" / "picture_capture" / "ui" / "controllers" / "page.py"
     ).read_text(encoding="utf-8")
@@ -156,12 +156,15 @@ def test_page_controller_wiring_keeps_picture_capture_app_compatibility_methods(
     change_start = app.index("    def change_page(", load_start)
     after_change = app.index("\n    def ", change_start + 10)
 
-    assert "self.page_controller.on_page_select" in app[select_start:request_start]
-    assert "self.page_controller.request_page_load" in app[request_start:load_start]
+    assert "self.page_controller.on_page_select" in project_session[project_session.index("def on_page_select("):project_session.index("def _request_page_load(")]
+    assert "_project_session.on_page_select(" in app[select_start:request_start]
+    assert "self.page_controller.request_page_load" in project_session[project_session.index("def _request_page_load("):project_session.index("def load_page(")]
+    assert "_project_session._request_page_load(" in app[request_start:load_start]
     assert "self.page_controller.change_page" in app[change_start:after_change]
 
-    # Page-state commit remains intentionally owned by PictureCaptureApp in 4A.
-    load_block = app[load_start:change_start]
+    # The page-state transaction now has one physical project-session owner.
+    assert "_project_session.load_page(" in app[load_start:change_start]
+    load_block = project_session[project_session.index("def load_page("):]
     assert "self.current_index = index" in load_block
     assert "self.redraw()" in load_block
 

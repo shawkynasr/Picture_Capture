@@ -4,13 +4,16 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 import json
 import math
+import os
 import re
+import tempfile
+import threading
 
 from PIL import Image
 
-from .layout_transform import LayoutTransform
-from .runtime_environment import portable_project_file
-from .app_settings_migrations import (
+from .geometry.layout_transform import LayoutTransform
+from .runtime.environment import portable_project_file
+from .profile.settings_migrations import (
     canonicalize_app_settings_payload,
     migrate_app_settings_payload,
     normalize_app_settings_compat_keys,
@@ -20,6 +23,10 @@ from .app_settings_migrations import (
 IMAGE_EXTENSIONS = {".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp"}
 PROJECT_COVER_STEMS = ("_cover", "_project_cover")
 PROJECT_COVER_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+
+# Windows can deny overlapping os.replace calls on the same live settings file.
+# Serialize in-process publications without changing the JSON schema or owner.
+_APP_SETTINGS_SAVE_LOCK = threading.Lock()
 
 
 def _normalize_display_opacity(value: object, default: float = 40.0) -> float:
@@ -134,42 +141,42 @@ class Entry(_WeakrefableEntry):
     # available on every Entry without bootstrap-time class mutation.
     @property
     def entry_source(self) -> str:
-        from .entry_classification_fields import entry_source_get
+        from .proofreading.entry_classification_fields import entry_source_get
         return entry_source_get(self)
 
     @entry_source.setter
     def entry_source(self, value: object) -> None:
-        from .entry_classification_fields import entry_source_set
+        from .proofreading.entry_classification_fields import entry_source_set
         entry_source_set(self, value)
 
     @property
     def entry_scale(self) -> str:
-        from .entry_classification_fields import entry_scale_get
+        from .proofreading.entry_classification_fields import entry_scale_get
         return entry_scale_get(self)
 
     @entry_scale.setter
     def entry_scale(self, value: object) -> None:
-        from .entry_classification_fields import entry_scale_set
+        from .proofreading.entry_classification_fields import entry_scale_set
         entry_scale_set(self, value)
 
     @property
     def detected_head_height(self) -> float:
-        from .entry_classification_fields import detected_head_height_get
+        from .proofreading.entry_classification_fields import detected_head_height_get
         return detected_head_height_get(self)
 
     @detected_head_height.setter
     def detected_head_height(self, value: object) -> None:
-        from .entry_classification_fields import detected_head_height_set
+        from .proofreading.entry_classification_fields import detected_head_height_set
         detected_head_height_set(self, value)
 
     @property
     def entry_scale_manual(self) -> bool:
-        from .entry_classification_fields import entry_scale_manual_get
+        from .proofreading.entry_classification_fields import entry_scale_manual_get
         return entry_scale_manual_get(self)
 
     @entry_scale_manual.setter
     def entry_scale_manual(self, value: object) -> None:
-        from .entry_classification_fields import entry_scale_manual_set
+        from .proofreading.entry_classification_fields import entry_scale_manual_set
         entry_scale_manual_set(self, value)
 
 
@@ -819,11 +826,35 @@ class AppSettings(metaclass=_AppSettingsMeta):
         return max(1, self.character_height + self.row_padding)
 
     def to_json(self, path: Path) -> None:
+        path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = canonicalize_app_settings_payload(asdict(self))
         for name in ("guide_opacity", "headword_marker_opacity", "illustration_fill_opacity"):
             payload[name] = _normalize_display_opacity(payload.get(name, 40.0))
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+
+        # Publish only fully written settings: interrupted writes must not
+        # truncate an existing project configuration. A unique same-directory
+        # temporary file also prevents parallel saves sharing a fixed .tmp.
+        with _APP_SETTINGS_SAVE_LOCK:
+            temporary: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=path.parent,
+                    prefix=f".{path.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as stream:
+                    temporary = Path(stream.name)
+                    stream.write(serialized)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
 
     @classmethod
     def from_json(cls, path: Path) -> "AppSettings":
@@ -859,7 +890,7 @@ class ProjectState:
         # child directory. Existing legacy projects remain readable until the GUI
         # explicitly migrates them, so opening a project never silently moves data.
         # Do not create anything in an empty/non-project folder selected by mistake.
-        from .project_storage import (
+        from .persistence.project_storage import (
             ensure_project_storage, has_legacy_project_data, is_managed_project,
             profile_path as active_profile_path,
             qt_root, settings_path as active_settings_path,
@@ -872,7 +903,7 @@ class ProjectState:
             ensure_project_storage(root, __version__)
         # Recover page-level PNG/manifest transactions before any export can start.
         # An uncommitted transaction is rolled back; committed ones finish cleanup.
-        from .processing_publish import recover_incomplete_crop_publications
+        from .crop.publish import recover_incomplete_crop_publications
         recover_incomplete_crop_publications(root)
         json_settings = active_settings_path(root)
         if json_settings.exists():
@@ -883,7 +914,7 @@ class ProjectState:
             # settings.json.  Never apply this over an existing modern/legacy
             # settings file: those remain authoritative.
             try:
-                from .dictionary_profile import apply_project_profile_components
+                from .profile.dictionary import apply_project_profile_components
                 apply_project_profile_components(active_profile_path(root), settings)
             except Exception:
                 pass
@@ -902,7 +933,7 @@ class ProjectState:
                 settings_has_profile = False
         if not settings_has_profile:
             try:
-                from .dictionary_profile import project_profile_preset_id
+                from .profile.dictionary import project_profile_preset_id
                 settings.dictionary_profile_id = project_profile_preset_id(
                     active_profile_path(root), getattr(settings, "dictionary_profile_id", "latin_structured_symbols")
                 )
@@ -936,7 +967,7 @@ def read_noncomment_lines(path: Path) -> list[str]:
     is detected from a bounded prefix and the file is then consumed line by line,
     avoiding a second full-file text buffer alongside the returned list.
     """
-    from .text_encoding import iter_text_lines_detected
+    from .text.encoding import iter_text_lines_detected
     rows: list[str] = []
     for raw in iter_text_lines_detected(path):
         line = raw.strip()

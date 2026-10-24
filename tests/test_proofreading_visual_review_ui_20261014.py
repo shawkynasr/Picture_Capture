@@ -6,14 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from picture_capture.formats import pdic_path, write_pdic
+from picture_capture.io.formats import pdic_path, write_pdic
 from picture_capture.models import Entry
-from picture_capture.proofreading_capture import _project_identity
-from picture_capture.proofreading_events import (
+from picture_capture.proofreading.capture import _project_identity
+from picture_capture.proofreading.events import (
     append_event, load_events, make_event, sha256_file,
 )
-from picture_capture.proofreading_verification import verify_saved_action
-from picture_capture.proofreading_verify_ui import (
+from picture_capture.proofreading.verification import verify_saved_action
+from picture_capture.proofreading.verify_ui import (
     actionable_saved_events, journal_for_existing_page,
 )
 
@@ -32,7 +32,7 @@ def _project(tmp_path):
         entry_id="stable-1", pdic_sha256=sha256_file(pdic),
         image_sha256=sha256_file(page),
     )
-    from picture_capture.project_storage import data_root
+    from picture_capture.persistence.project_storage import data_root
     from uuid import uuid5, NAMESPACE_URL
     journal = (
         data_root(tmp_path) / "ProofreadingEvidence"
@@ -90,7 +90,7 @@ def test_no_identity_or_corrupt_project_identity_never_creates_a_journal(tmp_pat
     page.write_bytes(b"image")
     assert journal_for_existing_page(tmp_path, page) is None
     assert not (tmp_path / "ProofreadingEvidence").exists()
-    from picture_capture.project_storage import data_root
+    from picture_capture.persistence.project_storage import data_root
     identity = data_root(tmp_path) / "ProofreadingEvidence" / "project_identity.json"
     identity.parent.mkdir(parents=True, exist_ok=True)
     identity.write_text('{"format":"untrusted","project_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}')
@@ -121,7 +121,7 @@ def test_existing_interprocess_lock_refuses_any_writer_without_corruption(tmp_pa
 
 
 def test_journal_lock_is_released_after_failing_publication(tmp_path, monkeypatch):
-    from picture_capture import proofreading_events as mod
+    from picture_capture.proofreading import events as mod
     page, pdic, journal, prior = _project(tmp_path)
     original = journal.read_bytes()
     event = make_event(
@@ -146,8 +146,9 @@ def test_journal_lock_is_released_after_failing_publication(tmp_path, monkeypatc
 
 def test_explicit_confirmation_ui_controls_have_no_automatic_approval():
     root = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
-    source = (root / "proofreading_verify_ui.py").read_text(encoding="utf-8")
+    source = (root / "proofreading/verify_ui.py").read_text(encoding="utf-8")
     app = (root / "app.py").read_text(encoding="utf-8")
+    review_source = (root / "ui/review_workspace_workflow.py").read_text(encoding="utf-8")
     assert "self.confirmed = tk.BooleanVar(value=False)" in source
     assert "self._preview_valid = False" in source
     assert "self._preview_valid and self.confirmed.get()" in source
@@ -155,14 +156,14 @@ def test_explicit_confirmation_ui_controls_have_no_automatic_approval():
     assert "explicitly_confirmed=True" in source
     assert "review_window.save(redraw_main=False)" in source
     assert "proofreading_event_capture" in source
-    assert 'text="核验记录"' in app
-    assert "command=self._open_proofreading_visual_verification" in app
+    assert 'text="核验记录"' in review_source
+    assert "command=self._open_proofreading_visual_verification" in review_source
 
 
 def test_visual_verification_does_not_open_after_noop_review_save(tmp_path, monkeypatch):
     """The user cannot confirm an old record over still-unsaved editor text."""
     from types import SimpleNamespace
-    from picture_capture import proofreading_verify_ui as ui
+    from picture_capture.proofreading import verify_ui as ui
 
     page, pdic, journal, event = _project(tmp_path)
     opened = []
@@ -192,7 +193,7 @@ def test_visual_verification_does_not_open_after_noop_review_save(tmp_path, monk
 
 def test_visual_verification_opens_after_provably_committed_review(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from picture_capture import proofreading_verify_ui as ui
+    from picture_capture.proofreading import verify_ui as ui
 
     page, pdic, journal, event = _project(tmp_path)
     opened = []
@@ -220,7 +221,7 @@ def test_visual_verification_opens_after_provably_committed_review(tmp_path, mon
 
 def test_visual_verification_fails_closed_on_unstable_row_bindings(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from picture_capture import proofreading_verify_ui as ui
+    from picture_capture.proofreading import verify_ui as ui
 
     page, pdic, journal, event = _project(tmp_path)
     opened = []

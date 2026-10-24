@@ -68,17 +68,17 @@ def test_channel_paddle_engine_preserves_legacy_runtime_bootstrap(monkeypatch):
 
     events: list[str] = []
 
-    layout_module = ModuleType("picture_capture.layout_detection")
+    layout_module = ModuleType("picture_capture.layout.detection")
     layout_module.clear_text_detection_cache = lambda: events.append(
         "clear_text_detection_cache"
     )
-    monkeypatch.setitem(sys.modules, "picture_capture.layout_detection", layout_module)
+    monkeypatch.setitem(sys.modules, "picture_capture.layout.detection", layout_module)
 
-    windows_module = ModuleType("picture_capture.windows_gpu")
+    windows_module = ModuleType("picture_capture.runtime.windows_gpu")
     windows_module.configure_windows_nvidia_dlls = lambda: events.append(
         "configure_windows_nvidia_dlls"
     )
-    monkeypatch.setitem(sys.modules, "picture_capture.windows_gpu", windows_module)
+    monkeypatch.setitem(sys.modules, "picture_capture.runtime.windows_gpu", windows_module)
 
     paddle_module = ModuleType("paddleocr")
 
@@ -89,7 +89,7 @@ def test_channel_paddle_engine_preserves_legacy_runtime_bootstrap(monkeypatch):
 
     paddle_module.PaddleOCR = FakePaddleOCR
     monkeypatch.setitem(sys.modules, "paddleocr", paddle_module)
-    from picture_capture.inference_performance import InferencePolicy
+    from picture_capture.quality.inference_performance import InferencePolicy
     monkeypatch.setattr(
         channel, "resolve_inference_policy",
         lambda: InferencePolicy("cpu", "auto", 1, 2),
@@ -130,27 +130,29 @@ def test_windows_gpu_helper_rename_preserves_paddle_import_timing():
     install_doc = (root / "docs" / "ocr-install.md").read_text(encoding="utf-8")
 
     assert not (package / "windows_gpu_runtime.py").exists()
-    assert (package / "windows_gpu.py").exists()
+    assert not (package / "windows_gpu.py").exists()
+    assert (package / "runtime/windows_gpu.py").exists()
     assert "windows_gpu_runtime.py" not in guard
-    assert "picture_capture.windows_gpu import configure_windows_nvidia_dlls" in verify
-    assert "src/picture_capture/windows_gpu.py" in install_doc
+    assert "picture_capture.runtime.windows_gpu import configure_windows_nvidia_dlls" in verify
+    assert "src/picture_capture/runtime/windows_gpu.py" in install_doc
 
     cases = (
         ("ocr_channel.py", "from paddleocr import PaddleOCR"),
         ("paddle_headwords_core.py", "from paddleocr import PaddleOCR"),
-        ("document_unwarping.py", "from paddleocr import DocPreprocessor"),
-        ("layout_detection_legacy.py", "from paddleocr import TextDetection"),
+        ("preprocess/document_unwarping.py", "from paddleocr import DocPreprocessor"),
+        ("layout/detector_legacy.py", "from paddleocr import TextDetection"),
     )
-    helper_import = "from .windows_gpu import configure_windows_nvidia_dlls"
+    helper_import = "from .runtime.windows_gpu import configure_windows_nvidia_dlls"
     helper_call = "configure_windows_nvidia_dlls()"
     for filename, paddle_import in cases:
         text = (package / filename).read_text(encoding="utf-8")
-        assert helper_import in text
+        expected_import = ("from ..runtime.windows_gpu import configure_windows_nvidia_dlls" if filename.startswith(("preprocess/", "layout/")) else helper_import)
+        assert expected_import in text
         assert paddle_import in text
-        assert text.index(helper_import) < text.index(helper_call) < text.index(paddle_import)
+        assert text.index(expected_import) < text.index(helper_call) < text.index(paddle_import)
 
 def test_legacy_boundary_bridge_no_longer_uses_core_paddle_runner_helpers():
-    import picture_capture.ocr_channel_legacy as legacy
+    import picture_capture.ocr.channel_legacy as legacy
 
     source = Path(legacy.__file__).read_text(encoding="utf-8")
     assert "normalize_paddle_result" in source

@@ -9,18 +9,18 @@ from __future__ import annotations
 from PIL import Image, ImageDraw
 import numpy as np
 
-from picture_capture.layout_physical_indent import (
+from picture_capture.layout.physical_indent import (
     _raw_projection_runs, projection_line_runs,
 )
-from picture_capture.layout_step_trace import LayoutStepTrace
-from picture_capture.layout_step_replay_ui import (
+from picture_capture.layout.step_trace import LayoutStepTrace
+from picture_capture.ui.layout_step_replay import (
     _projection_candidates_for_display, _format_stage, _candidate_at_source,
 )
-from picture_capture.layout_core_understanding import (
+from picture_capture.layout.core_understanding import (
     understand_layout_core, clear_layout_understanding_cache,
 )
 from picture_capture.models import AppSettings
-from picture_capture.profile_indent_ui import apply_indent_type_label
+from picture_capture.profile.indent_ui import apply_indent_type_label
 
 
 def _ink_with_gap():
@@ -178,7 +178,7 @@ def test_narrow_real_bridge_marker_wins_click_over_its_parent_band():
 
 def test_runtime_diagnostics_exposes_loaded_paths_and_complete_stage_list():
     from types import SimpleNamespace
-    from picture_capture.layout_step_replay_ui import LayoutStepReplayWindow
+    from picture_capture.ui.layout_step_replay import LayoutStepReplayWindow
 
     shown = []
     trace = LayoutStepTrace()
@@ -197,8 +197,8 @@ def test_runtime_diagnostics_exposes_loaded_paths_and_complete_stage_list():
     assert len(shown) == 1
     displayed = shown[0]
     assert "实际加载的模块路径" in displayed
-    assert "layout_step_replay_ui.py" in displayed
-    assert "layout_composition.py" in displayed
+    assert "layout_step_replay.py" in displayed
+    assert "layout/composition.py" in displayed.replace(chr(92), "/")
     assert "projection_gap_bridge=已记录" in displayed
     assert "projection_tall_split=已记录" in displayed
     assert "04  物理行检测" in displayed
@@ -206,7 +206,7 @@ def test_runtime_diagnostics_exposes_loaded_paths_and_complete_stage_list():
 
 def test_runtime_diagnostics_reports_anomalous_missing_projection_stages():
     from types import SimpleNamespace
-    from picture_capture.layout_step_replay_ui import LayoutStepReplayWindow
+    from picture_capture.ui.layout_step_replay import LayoutStepReplayWindow
 
     shown = []
     trace = LayoutStepTrace()

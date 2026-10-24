@@ -6,14 +6,14 @@ import pytest
 from PIL import Image
 
 from picture_capture.models import AppSettings
-from picture_capture.dictionary_profile import (
+from picture_capture.profile.dictionary import (
     apply_project_profile_components, write_project_profile,
 )
-from picture_capture.illustrated_profile import (
+from picture_capture.illustration.profile import (
     effective_page_kind, set_page_kind, validate_illustrated_preferences,
     languages, tesseract_languages, effective_ocr_roi,
 )
-from picture_capture.illustrated_ocr import (
+from picture_capture.illustration.ocr import (
     SpatialLine, group_spatial_lines, propose_page_entries,
 )
 from picture_capture.ocr_channel import (
@@ -68,7 +68,7 @@ def test_profile_settings_roundtrip_and_profile_sidecar(tmp_path):
 
 
 def test_parameter_template_excludes_page_specific_mixed_overrides():
-    from picture_capture.project_parameter_templates import capture_parameters
+    from picture_capture.project.parameter_templates import capture_parameters
     settings = AppSettings(
         dictionary_layout_kind="mixed",
         illustrated_page_overrides={"volume1_001.png": "illustrated"},

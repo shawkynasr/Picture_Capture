@@ -5,15 +5,15 @@ import pytest
 from PIL import Image
 
 from picture_capture.models import AppSettings
-from picture_capture.illustrated_entries import make_entry,read_entries,write_entries
-from picture_capture.illustrated_geometry import (
+from picture_capture.illustration.entries import make_entry,read_entries,write_entries
+from picture_capture.illustration.geometry import (
     snap_position,transform_selection,group_objects,ungroup_objects,
     merge_text_groups,split_text_group,duplicate,
 )
-from picture_capture.illustrated_guides import (
+from picture_capture.illustration.guides import (
     guide_path,guide_ticket,read_guides,write_guides,
 )
-from picture_capture.illustrated_profile import (
+from picture_capture.illustration.profile import (
     validate_illustrated_preferences,profile_payload,apply_profile_payload,
 )
 
@@ -135,7 +135,7 @@ def test_grid_profile_limits_and_payload():
 
 def test_main_canvas_hook_and_bindtag_are_isolated_from_normal_page():
     base=Path(__file__).resolve().parents[1]/"src"/"picture_capture"
-    app=(base/"app.py").read_text("utf-8")
+    app=(base/"ui/main_canvas_render_workflow.py").read_text("utf-8")
     source=(base/"ui"/"illustrated_main_canvas.py").read_text("utf-8")
     assert "render_illustrated_main_overlay(self)" in app
     assert "if render_illustrated_main_overlay(self):" in app

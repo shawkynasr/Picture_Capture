@@ -3,6 +3,11 @@ from pathlib import Path
 from picture_capture.ui import workspace_tools
 
 ROOT = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
+REVIEW_WORKSPACE_SOURCE = (ROOT / "ui/review_workspace_workflow.py").read_text(encoding="utf-8")
+PAGE_INDEX_SOURCE = (ROOT / "ui/page_index_workflow.py").read_text(encoding="utf-8")
+PAGE_SCOPE_SOURCE = (ROOT / "ui/page_scope_workflow.py").read_text(encoding="utf-8")
+REVIEW_CROP_SOURCE = (ROOT / "ui/review_crop_actions.py").read_text(encoding="utf-8")
+REVIEW_ENTRY_SOURCE = (ROOT / "ui/review_entry_actions.py").read_text(encoding="utf-8")
 
 
 def sources():
@@ -12,15 +17,16 @@ def sources():
 
 def test_index_page_controls_and_extension_free_display():
     app, tools = sources()
+    project_session = (ROOT / "ui/project_session_workflow.py").read_text(encoding="utf-8")
     assert "install_workspace_tools(self, sidebar, sidebar_host)" in app
     assert 'page_panel.grid(row=0, column=0, rowspan=2' in app
     assert '("至指定", "to_specified")' in app
     assert '("至末页", "to_end")' in app
     assert 'text="指定:"' not in app
-    assert 'page.stem, self._page_section_count_text(index)' in app
-    assert 'new_values = (bookmark, page_stem, section, lined, fill_status, illustrations)' in app
-    assert 'if mode == "to_specified":' in app
-    assert 'len(indices) != 1' in app
+    assert 'page.stem, self._page_section_count_text(index)' in project_session
+    assert 'new_values = (bookmark, page_stem, section, lined, fill_status, illustrations)' in PAGE_INDEX_SOURCE
+    assert 'if mode == "to_specified":' in PAGE_SCOPE_SOURCE
+    assert 'len(indices) != 1' in PAGE_SCOPE_SOURCE
 
 
 def test_fixed_width_icon_cells_and_compact_nav_toggle():
@@ -84,26 +90,23 @@ def test_index_width_and_treeview_columns_fit_available_space():
     app, tools = sources()
     assert 'self.page_range_controls_row = range_row' in app
     assert 'min(preferred_sidebar_width(app), width - 160)' in tools
-    assert 'font.nametofont("TkHeadingFont")' in app
+    assert 'font.nametofont("TkHeadingFont")' in PAGE_INDEX_SOURCE
     assert 'orient="horizontal", command=self._page_list_hscroll' in app
-    horizontal_handler = app[
-        app.index('    def _page_list_hscroll('):
-        app.index('    def _page_list_yscroll(', app.index('    def _page_list_hscroll('))
-    ]
+    horizontal_handler = PAGE_INDEX_SOURCE.split("def _page_list_hscroll(", 1)[1].split("\ndef _page_list_yscroll(", 1)[0]
     assert 'self.page_list.xview(*args)' in horizontal_handler
     assert 'self._schedule_page_cell_overlay_refresh()' in horizontal_handler
-    assert 'body_font.measure(name) for name in page_names' in app
-    assert '"page": max(52, page_width)' in app
-    assert 'self.page_list.column(column, width=width, anchor="center", stretch=False)' in app
+    assert 'body_font.measure(name) for name in page_names' in PAGE_INDEX_SOURCE
+    assert '"page": max(52, page_width)' in PAGE_INDEX_SOURCE
+    assert 'self.page_list.column(column, width=width, anchor="center", stretch=False)' in PAGE_INDEX_SOURCE
     assert '("上页", lambda: self.change_page(-1)' in app
     assert '("下页", lambda: self.change_page(1)' in app
 
 
 def test_page_name_column_does_not_absorb_all_spare_sidebar_width():
     app, _ = sources()
-    assert 'weights = {' not in app[app.index('    def _fit_page_list_columns'):app.index('    def _hide_page_list_section_heading_hint')]
-    assert 'page.stem for page in getattr(self.project, "images", ())' in app
-    assert 'header_font.measure(label) + 6' in app
+    assert 'weights = {' not in PAGE_INDEX_SOURCE.split('def _fit_page_list_columns(', 1)[1].split('\ndef _hide_page_list_section_heading_hint(', 1)[0]
+    assert 'page.stem for page in getattr(self.project, "images", ())' in PAGE_INDEX_SOURCE
+    assert 'header_font.measure(label) + 6' in PAGE_INDEX_SOURCE
 
 
 def test_borderless_index_and_vector_rail_icon_art():
@@ -136,8 +139,10 @@ def test_canvas_background_is_theme_specific_and_reapplied_on_switch():
 def test_batch_progress_is_inline_with_status_bar_and_hidden_when_idle():
     app, _ = sources()
     assert 'self.batch_bar = ttk.Frame(status_bar, padding=(4, 1)' in app
-    assert 'self.batch_bar.pack(side="right", fill="x")' in app
-    assert 'self.batch_bar.pack_forget()' in app
+    batch = (Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "batch_workflow.py").read_text("utf-8")
+    assert 'self.batch_bar.pack(side="right", fill="x")' in batch
+    assert 'self.batch_bar.pack_forget()' in batch
+    assert "return _batch_workflow._hide_batch_bar_if_idle(" in app
     assert 'self.batch_pause_button = ttk.Button(' in app
     assert 'self.batch_stop_button = ttk.Button(' in app
     assert 'maximum=100.0, length=160' in app
@@ -177,13 +182,13 @@ def test_page_columns_order_and_mandatory_visibility():
     app, _ = sources()
     assert '"bookmark": "●"' in app
     assert '"section": "域"' in app
-    assert 'columns = ["bookmark", "page", "lined"]' in app
-    assert 'columns.append("illustrations")' in app
-    assert 'columns.append("section")' in app
-    assert 'columns.append("fill_status")' in app
-    assert 'menu.add_checkbutton(label="画线", state="disabled")' in app
-    assert 'label="区块", variable=section_var, state="disabled"' in app
-    assert '"bookmark": 25' in app
+    assert 'columns = ["bookmark", "page", "lined"]' in PAGE_INDEX_SOURCE
+    assert 'columns.append("illustrations")' in PAGE_INDEX_SOURCE
+    assert 'columns.append("section")' in PAGE_INDEX_SOURCE
+    assert 'columns.append("fill_status")' in PAGE_INDEX_SOURCE
+    assert 'menu.add_checkbutton(label="画线", state="disabled")' in PAGE_INDEX_SOURCE
+    assert 'label="区块", variable=section_var, state="disabled"' in PAGE_INDEX_SOURCE
+    assert '"bookmark": 25' in PAGE_INDEX_SOURCE
     assert 'borderwidth=1' in app
 
 
@@ -200,7 +205,7 @@ def test_mini_page_list_below_task_icons():
     assert 'mini.insert("", "end", iid=iid, values=values)' in tools
     assert 'mini.bind("<<TreeviewSelect>>", choose_mini_page)' in tools
     assert 'app.after_idle(lambda: app.page_list.bind(' in tools
-    assert 'mini.item(iid, values=new_values)' in app
+    assert 'mini.item(iid, values=new_values)' in PAGE_INDEX_SOURCE
 
 
 def test_rail_styles_are_compact_in_both_themes():
@@ -270,6 +275,7 @@ def test_single_column_fit_includes_two_gutters():
 def test_compact_review_uses_remaining_screen_and_scrolls_main_canvas():
     app, _ = sources()
     review = (ROOT / "ui" / "controllers" / "review.py").read_text(encoding="utf-8")
+    selection = (ROOT / "ui" / "review_selection_workflow.py").read_text(encoding="utf-8")
     assert 'mini.winfo_manager() == "grid"' in app
     assert 'getattr(parent, "workspace_mode", "") in {"极简", "紧凑"}' in app
     assert 'if compact_workspace:' in app
@@ -278,50 +284,50 @@ def test_compact_review_uses_remaining_screen_and_scrolls_main_canvas():
     assert 'width = max(1, work_right - x)' in app
     assert 'height = max(1, safe_client_height)' in app
     assert 'def _scroll_review_entry_into_view(self, entry: WordEntry)' in app
-    assert '_review_line_box(' in app
-    assert 'canvas.xview_moveto(' in app
-    assert 'canvas.yview_moveto(' in app
+    assert '_review_line_box(' in selection
+    assert 'canvas.xview_moveto(' in selection
+    assert 'canvas.yview_moveto(' in selection
     assert 'app._scroll_review_entry_into_view(entry)' in review
 
 
 def test_current_review_crop_is_fixed_width_double_height_and_framed():
     app, _ = sources()
-    assert 'self.active_crop_frame = tk.Frame(self.active_crop_host, bd=2, relief="solid"' in app
-    assert 'self.active_crop_frame.place(x=6, y=4, anchor="nw")' in app
-    assert 'self._review_display_crops = list(preloaded_crops)' in app
+    assert 'self.active_crop_frame = tk.Frame(self.active_crop_host, bd=2, relief="solid"' in REVIEW_WORKSPACE_SOURCE
+    assert 'self.active_crop_frame.place(x=6, y=4, anchor="nw")' in REVIEW_WORKSPACE_SOURCE
+    assert 'self._review_display_crops = list(preloaded_crops)' in REVIEW_WORKSPACE_SOURCE
     assert 'def _update_active_crop_preview(self, index: int)' in app
-    assert 'crop.width, max(1, round(multiplier * crop.height))' in app
-    assert 'extended_review_crop_box(' in app
+    assert 'crop.width, max(1, round(multiplier * crop.height))' in REVIEW_CROP_SOURCE
+    assert 'extended_review_crop_box(' in REVIEW_CROP_SOURCE
     assert 'center_y - half_height' not in app
-    assert 'preview = extended.resize(self._active_crop_fixed_size, Image.Resampling.LANCZOS)' in app
-    assert 'self._update_active_crop_preview(index)' in app
+    assert 'preview = extended.resize(self._active_crop_fixed_size, Image.Resampling.LANCZOS)' in REVIEW_CROP_SOURCE
+    assert 'self._update_active_crop_preview(index)' in REVIEW_ENTRY_SOURCE
 
 
 def test_current_review_entry_keeps_ordinary_row_and_pinned_crop():
     app, _ = sources()
-    assert 'photo = self._ordinary_review_photo(index)' in app
-    assert 'self._review_row_pictures.append(picture)' in app
-    assert 'self._update_active_crop_preview(index)' in app
-    active = app[app.index('    def set_active(self, index: int)'):]
-    active = active[:active.index('    def _scroll_editor_into_view')]
+    assert 'photo = self._ordinary_review_photo(index)' in REVIEW_CROP_SOURCE
+    assert 'self._review_row_pictures.append(picture)' in REVIEW_WORKSPACE_SOURCE
+    assert 'self._update_active_crop_preview(index)' in REVIEW_ENTRY_SOURCE
+    active = REVIEW_ENTRY_SOURCE.split("def set_active(", 1)[1]
+    active = active.split("\ndef _scroll_editor_into_view(", 1)[0]
     assert 'picture.destroy()' not in active
     assert 'picture.grid_remove()' not in active
 
 
 def test_review_preview_is_position_and_size_invariant_on_window_resize():
     app, _ = sources()
-    assert 'self.active_crop_host.pack_propagate(False)' in app
-    assert 'self.active_crop_frame.place(x=6, y=4, anchor="nw")' in app
-    assert 'self._active_crop_fixed_size: tuple[int, int] | None = None' in app
-    assert 'if self._active_crop_fixed_size is None:' in app
-    assert 'self.active_crop_host.configure(height=self._active_crop_fixed_size[1] + 14)' in app
+    assert 'self.active_crop_host.pack_propagate(False)' in REVIEW_WORKSPACE_SOURCE
+    assert 'self.active_crop_frame.place(x=6, y=4, anchor="nw")' in REVIEW_WORKSPACE_SOURCE
+    assert 'self._active_crop_fixed_size: tuple[int, int] | None = None' in REVIEW_WORKSPACE_SOURCE
+    assert 'if self._active_crop_fixed_size is None:' in REVIEW_CROP_SOURCE
+    assert 'self.active_crop_host.configure(height=self._active_crop_fixed_size[1] + 14)' in REVIEW_CROP_SOURCE
 
 
 def test_next_page_button_is_packed_before_expandable_editor_area():
     app, _ = sources()
-    left = app.index('self.prev_page_button.pack(side="left", fill="y"')
-    right = app.index('self.next_page_button.pack(side="right", fill="y"')
-    editor = app.index('editor_area.pack(side="left", fill="both", expand=True)', left)
+    left = REVIEW_WORKSPACE_SOURCE.index('self.prev_page_button.pack(side="left", fill="y"')
+    right = REVIEW_WORKSPACE_SOURCE.index('self.next_page_button.pack(side="right", fill="y"')
+    editor = REVIEW_WORKSPACE_SOURCE.index('editor_area.pack(side="left", fill="both", expand=True)', left)
     assert left < right < editor
 
 
@@ -337,20 +343,21 @@ def test_inline_review_slice_uses_text_based_height_without_classification():
     app, _ = sources()
     assert '_focused_review_is_single_character(displayed_text)' in app
     assert 'classified_entry_crop_height(' not in app
-    assert 'entry, geometry, image, review_settings, next_entry,' in app
-    assert 'editor_text=editor_texts[index]' in app
+    assert 'entry, geometry, image, review_settings, next_entry,' in REVIEW_WORKSPACE_SOURCE
+    assert 'editor_text=editor_texts[index]' in REVIEW_WORKSPACE_SOURCE
     assert 'ordinary_height_only=True' not in app
-    assert 'themed_display_image(crop, self.parent.appearance_mode)' in app
-    assert 'self._update_active_crop_preview(index)' in app
+    assert 'themed_display_image(crop, self.parent.appearance_mode)' in REVIEW_CROP_SOURCE
+    assert 'self._update_active_crop_preview(index)' in REVIEW_ENTRY_SOURCE
 
 
 def test_workspace_mode_is_restored_from_last_session():
     app, tools = sources()
+    project_session = (ROOT / "ui/project_session_workflow.py").read_text(encoding="utf-8")
     session = (ROOT / "ui" / "controllers" / "session.py").read_text(encoding="utf-8")
     assert '"workspace_mode": getattr(app, "workspace_mode", "最大")' in session
     assert 'stored_mode = self._last_session.get("workspace_mode", "最大")' in app
     assert 'self._restore_workspace_mode_pending = True' in app
-    assert 'self._restore_workspace_layout()' in app
+    assert 'self._restore_workspace_layout()' in project_session
     assert 'set_sidebar_mode(self, self.workspace_mode)' in app
     assert 'app.workspace_mode = mode' in tools
     assert 'app._restore_workspace_layout()' in session
@@ -358,9 +365,7 @@ def test_workspace_mode_is_restored_from_last_session():
 
 def test_pinned_preview_and_every_inline_crop_coexist():
     app, _ = sources()
-    start = app.index('    def render_rows(self, preloaded_crops:')
-    end = app.index('    def _ordinary_review_photo(', start)
-    render = app[start:end]
+    render = REVIEW_WORKSPACE_SOURCE.split("def render_rows(", 1)[1]
     assert 'photo = self._ordinary_review_photo(index)' in render
     # Every inline crop is still resident; its child label now shares one
     # disposable row with the lower-aligned main-style sequence badge.
@@ -368,8 +373,8 @@ def test_pinned_preview_and_every_inline_crop_coexist():
     assert 'self, self.rows, photo=photo, index=index, total=len(ordered)' in render
     assert 'self._review_row_pictures.append(picture)' in render
     assert 'if index != 0:' not in render
-    active = app[app.index('    def set_active(self, index: int)'):]
-    active = active[:active.index('    def _scroll_editor_into_view')]
+    active = REVIEW_ENTRY_SOURCE.split("def set_active(", 1)[1]
+    active = active.split("\ndef _scroll_editor_into_view(", 1)[0]
     assert 'self._update_active_crop_preview(index)' in active
     assert 'picture.destroy()' not in active
     assert 'picture.grid_remove()' not in active
@@ -544,17 +549,15 @@ def test_extreme_simple_normal_modes_have_independent_page_list_visibility(monke
 
 def test_review_pinned_crop_2_5x_and_compact_font_captions():
     app, _ = sources()
-    start = app.index("    def _update_active_crop_preview(self, index: int)")
-    end = app.index("    def _ordinary_review_photo(", start)
-    pinned = app[start:end]
+    pinned = REVIEW_CROP_SOURCE.split("def _update_active_crop_preview(", 1)[1].split("\ndef _schedule_review_crop_height_update(", 1)[0]
     assert "extended_review_crop_box(" in pinned
     assert "round(multiplier * crop.height)" in pinned
     assert "center_y - half_height" not in pinned
     assert 'editor_text=self.vars[index].get()' in pinned
 
-    start = app.index("        font_row = ttk.Frame(review_info, style=")
-    end = app.index("        digit_box = self._review_collapsible_section(", start)
-    review_font_controls = app[start:end]
+    start = REVIEW_WORKSPACE_SOURCE.index("    font_row = ttk.Frame(review_info, style=")
+    end = REVIEW_WORKSPACE_SOURCE.index("    digit_box = self._review_collapsible_section(", start)
+    review_font_controls = REVIEW_WORKSPACE_SOURCE[start:end]
     assert 'text="字号："' not in review_font_controls
     assert 'text="粗体"' not in review_font_controls
     assert 'text="斜体"' not in review_font_controls

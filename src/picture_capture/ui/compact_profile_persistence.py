@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..dictionary_profile import write_project_profile
-from ..project_storage import profile_path
+from ..profile.dictionary import write_project_profile
+from ..persistence.project_storage import profile_path
 
 
 def profile_changes_allowed(app: Any) -> bool:

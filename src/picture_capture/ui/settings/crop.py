@@ -5,7 +5,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
-from ...coordinate_space import SOURCE_COORDINATE_SPACE
+from ...geometry.coordinate_space import SOURCE_COORDINATE_SPACE
 from ...crop.settings import (
     CROP_SETTINGS_VERSION,
     DEFAULT_UNLINED_LEFT_WHITE_PERCENT,
@@ -16,15 +16,15 @@ from ...crop.settings import (
     UNLINED_FILTER_BLANK_KEY,
     UNLINED_FILTER_ENABLED_KEY,
 )
-from ...project_storage import qt_root
-from ...formats import write_text_atomic
-from ...single_line_merge_settings import (
+from ...persistence.project_storage import qt_root
+from ...io.formats import write_text_atomic
+from ...crop.single_line_merge_settings import (
     MERGE_HELP,
     MERGE_LABEL,
     load_merge_by_page,
     save_merge_by_page,
 )
-from ...unlined_export_filter_settings import (
+from ...crop.unlined_export_filter_settings import (
     BLANK_HELP,
     BLANK_LABEL,
     FILTER_HELP,

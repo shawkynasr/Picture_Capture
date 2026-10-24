@@ -41,22 +41,18 @@ def test_lined_and_unlined_exports_opt_into_pdic_edit_without_claiming_pages():
         assert "foreground_page_edit=True" not in segment
         assert "max_workers=workers" in segment
     # Both workers are read-only consumers of atomic on-disk PDIC revisions.
-    source = (ROOT / "single_line_parallel.py").read_text(encoding="utf-8")
+    source = (ROOT / "crop/single_line_parallel.py").read_text(encoding="utf-8")
     assert "formats.read_pdic(formats.pdic_path(image_path))" in source
-    source = (ROOT / "unlined_line_export.py").read_text(encoding="utf-8")
+    source = (ROOT / "crop/unlined_line_export.py").read_text(encoding="utf-8")
     assert "formats.read_pdic(formats.pdic_path(image_path))" in source
 
 
 def test_pdic_writing_refiner_and_ocr_both_use_page_ownership():
-    src = (ROOT / "app.py").read_text(encoding="utf-8")
-    refiner = body_between(
-        src, "    def refine_lines_selected_scope(",
-        "    def ocr_ordinary_lines_text_selected_scope(",
-    )
-    only_ocr = body_between(
-        src, "    def ocr_ordinary_lines_text_selected_scope(",
-        "    def _detect_pages(",
-    )
+    src = (ROOT / "ui/selected_marker_actions.py").read_text(encoding="utf-8")
+    refiner = src.split("def refine_lines_selected_scope(", 1)[1].split(
+        "def ocr_ordinary_lines_text_selected_scope(", 1
+    )[0]
+    only_ocr = src.split("def ocr_ordinary_lines_text_selected_scope(", 1)[1]
     detector = (ROOT / "ui/controllers/detection.py").read_text(encoding="utf-8")
     batch_ocr = body_between(
         detector, "    def batch_ocr(", "    def run_ocr_draw(",

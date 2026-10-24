@@ -8,11 +8,11 @@ from PIL import Image, ImageDraw
 import pytest
 
 from picture_capture import processing, processing_core
-from picture_capture.layout_illustration_mask import mask_large_illustrations_for_layout
-from picture_capture.layout_step_replay_ui import (
+from picture_capture.layout.illustration_mask import mask_large_illustrations_for_layout
+from picture_capture.ui.layout_step_replay import (
     _run_replay, _preview_at_stage, _stage_entries_for_display, _format_stage,
 )
-from picture_capture.layout_step_trace import LayoutStepTrace
+from picture_capture.layout.step_trace import LayoutStepTrace
 from picture_capture.models import AppSettings, Entry
 
 
@@ -102,7 +102,7 @@ def test_cjk_replay_keeps_early_layout_only_shift_before_bracket_and_final_y_loc
 
 
 def test_mask_candidates_and_unmodified_source_precede_layout(monkeypatch):
-    from picture_capture import layout_illustration_mask as masks
+    from picture_capture.layout import illustration_mask as masks
 
     image = _page()
     ImageDraw.Draw(image).rectangle((145, 90, 220, 145), fill="black")
@@ -164,7 +164,7 @@ def test_mask_enabled_no_regions_still_appears(monkeypatch):
 
 
 def test_bracket_stage_is_not_omitted_and_source_upgrades_are_visible(monkeypatch):
-    from picture_capture import ordinary_bracket_pair
+    from picture_capture.ordinary import bracket_pair as ordinary_bracket_pair
     trace = LayoutStepTrace()
     a = Entry("", 20, 55, ocr_source="page_understanding:ordinary_layout_role")
     processing._record_ordinary_debug_stage(
@@ -207,7 +207,7 @@ def test_ocr_mode_currently_selected_still_replays_real_ordinary_pipeline():
 
 
 def test_matched_bracket_shapes_are_frozen_without_changing_detector_output():
-    from picture_capture.ordinary_bracket_pair import recover_bracketed_ordinary_entries
+    from picture_capture.ordinary.bracket_pair import recover_bracketed_ordinary_entries
 
     image = Image.new("L", (760, 660), 255)
     pen = ImageDraw.Draw(image)

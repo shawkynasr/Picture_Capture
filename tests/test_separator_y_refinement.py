@@ -11,7 +11,7 @@ from PIL import Image
 
 from picture_capture import paddle_headwords, processing, processing_core
 from picture_capture.models import AppSettings
-from picture_capture import separator_y_refinement as shared_y
+from picture_capture.refinement import separator_y as shared_y
 
 
 class _IdentityTransform:
@@ -22,7 +22,7 @@ class _IdentityTransform:
 def test_paddle_fresh_import_keeps_core_native_while_public_refiner_is_shared() -> None:
     code = (
         "from picture_capture import paddle_headwords as ph; "
-        "from picture_capture import separator_y_refinement as shared; "
+        "from picture_capture.refinement import separator_y as shared; "
         "assert ph.refine_separator_y is shared.refine_separator_y; "
         "assert ph._core.refine_separator_y is ph._native_refine_separator_y; "
         "assert ph._core.refine_separator_y is not shared.refine_separator_y"
@@ -70,7 +70,7 @@ def test_existing_pdic_refinement_reaches_shared_api() -> None:
     source = inspect.getsource(processing_core._refine_existing_entries_with_geometry)
     assert "from .paddle_headwords import refine_separator_y" in source
     assert "refine_separator_y(" in source
-    assert "from .marker_refinement_top_edge import refine_existing_marker_to_ink_top" in source
+    assert "from .refinement.top_edge import refine_existing_marker_to_ink_top" in source
     assert "refine_existing_marker_to_ink_top(" in source
     assert paddle_headwords.refine_separator_y is shared_y.refine_separator_y
 
@@ -92,7 +92,7 @@ def test_layout_adapter_refines_only_entry_rows(monkeypatch) -> None:
 
     monkeypatch.setattr(shared_y, "refine_separator_y", fake_refiner)
     monkeypatch.setattr(
-        __import__("picture_capture.dictionary_page_design", fromlist=["_analysis_page"]),
+        __import__("picture_capture.design.page_design", fromlist=["_analysis_page"]),
         "_analysis_page",
         lambda image, settings, page_index: (
             image,

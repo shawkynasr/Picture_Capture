@@ -9,12 +9,12 @@ from types import SimpleNamespace
 
 from PIL import Image, ImageDraw
 
-from picture_capture.dictionary_page_design import _leading_width
-from picture_capture.layout_core_understanding import (
+from picture_capture.design.page_design import _leading_width
+from picture_capture.layout.core_understanding import (
     clear_layout_understanding_cache, understand_layout_core,
 )
-from picture_capture.layout_step_trace import LayoutStepTrace
-from picture_capture.layout_step_replay_ui import _format_stage
+from picture_capture.layout.step_trace import LayoutStepTrace
+from picture_capture.ui.layout_step_replay import _format_stage
 from picture_capture.models import AppSettings
 from picture_capture.ui.settings import schema
 

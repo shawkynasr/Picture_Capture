@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 
-from picture_capture import dictionary_page_design as base
-from picture_capture import page_x_registration as registration
-from picture_capture import layout_column_drift as drift
+from picture_capture.design import page_design as base
+from picture_capture.layout import page_x_registration as registration
+from picture_capture.layout import column_drift as drift
 
 
 def test_page_x_line_family_honors_explicit_ops(monkeypatch):
@@ -38,7 +38,7 @@ def test_page_x_line_family_honors_explicit_ops(monkeypatch):
 
 
 def test_drift_remeasurement_honors_explicit_ops(monkeypatch):
-    import picture_capture.layout_physical_indent as physical
+    import picture_capture.layout.physical_indent as physical
 
     seen = []
     monkeypatch.setattr(physical, "_credible_first_ink_x", lambda row, ref: 4)

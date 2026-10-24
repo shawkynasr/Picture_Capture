@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import font, ttk
 from typing import Any, Callable
 
-from picture_capture.layout_visualization_ui_v3 import (
+from picture_capture.ui.layout_visualization_ui_v3 import (
     _invalidate_layout_snapshot,
     _set_layout_exclusive_visibility,
 )
@@ -245,7 +245,7 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     # The visible 280px palette is a separate widget tree from the legacy
     # quick-settings owner.  Reuse its session-only variable/callback; merely
     # adding the checkbox to the hidden owner leaves users without an entry.
-    from picture_capture.layout_visualization_ui_v3 import toggle_layout_step_replay
+    from picture_capture.ui.layout_visualization_ui_v3 import toggle_layout_step_replay
     replay_var = app._layout_step_replay_var
     row = line()
 
@@ -267,14 +267,14 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     # blocks on top of the scanned dictionary.
     row = line()
     label(row, "Layout叠加")
-    from picture_capture.layout_visualization_ui_v3 import LAYOUT_DISPLAY_MODES
+    from picture_capture.ui.layout_visualization_ui_v3 import LAYOUT_DISPLAY_MODES
     density = ttk.Combobox(
         row, textvariable=app._layout_display_density_var,
         values=LAYOUT_DISPLAY_MODES, state="readonly",
         width=9, style="PC.Display.TCombobox",
     )
     density.pack(side="left", padx=(4, 0), pady=0)
-    from picture_capture.layout_visualization_ui_v3 import on_layout_density_change
+    from picture_capture.ui.layout_visualization_ui_v3 import on_layout_density_change
     density.bind(
         "<<ComboboxSelected>>",
         lambda _event: on_layout_density_change(app),
@@ -295,7 +295,7 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
 
     # Long Layout parameters are in a copyable dialog, never on the scan.
     row = line()
-    from picture_capture.layout_details_window import show_layout_details_window
+    from picture_capture.layout.details_window import show_layout_details_window
     ttk.Button(
         row, text="Layout详细诊断（复制）",
         command=lambda: show_layout_details_window(app),
@@ -306,7 +306,7 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     row = line()
 
     def open_layout_inspector() -> None:
-        from picture_capture.ordinary_layout_inspector import show_unified_layout_inspector
+        from picture_capture.ordinary.layout_inspector import show_unified_layout_inspector
         show_unified_layout_inspector(app)
 
     ttk.Button(
@@ -317,7 +317,7 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     # Keep the action available even when the large-head overlay is off.
     row = line()
     def export_unified_layout() -> None:
-        from picture_capture.large_head_visualization_ui import export_large_head_debug_json
+        from picture_capture.ui.large_head_visualization import export_large_head_debug_json
         export_large_head_debug_json(app)
 
     ttk.Button(
@@ -326,7 +326,7 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
 
     row = line()
     def compare_unified_layout() -> None:
-        from picture_capture.large_head_visualization_ui import compare_large_head_debug_json
+        from picture_capture.ui.large_head_visualization import compare_large_head_debug_json
         compare_large_head_debug_json(app)
 
     ttk.Button(

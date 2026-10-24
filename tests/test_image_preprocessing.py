@@ -10,11 +10,11 @@ from PIL import Image, ImageDraw
 
 from picture_capture import (
     image_preprocessing,
-    image_preprocessing_models,
-    image_preprocessing_persistence,
-    image_preprocessing_reporting,
-    image_preprocessing_storage,
 )
+from picture_capture.preprocess import models as image_preprocessing_models
+from picture_capture.preprocess import persistence as image_preprocessing_persistence
+from picture_capture.preprocess import reporting as image_preprocessing_reporting
+from picture_capture.preprocess import storage as image_preprocessing_storage
 from picture_capture.image_preprocessing import (
     PreprocessAnalysis,
     analysis_is_current,
@@ -33,7 +33,7 @@ from picture_capture.image_preprocessing import (
     save_analysis,
     save_manual_perspective_quad,
 )
-from picture_capture.layout_detection import detect_text_polygons
+from picture_capture.layout.detection import detect_text_polygons
 from picture_capture.models import AppSettings
 
 
@@ -79,7 +79,7 @@ def test_text_polygon_detection_preserves_polygon_geometry(monkeypatch) -> None:
                 }
             ]
 
-    import picture_capture.layout_detection as layout_detection
+    import picture_capture.layout.detection as layout_detection
 
     monkeypatch.setattr(layout_detection, "_get_text_detector", lambda _settings: FakeDetector())
     polygons = detect_text_polygons(Image.new("RGB", (200, 120), "white"), AppSettings())
@@ -1434,6 +1434,8 @@ def test_promote_processed_pages_requires_only_selected_exports_and_never_overwr
 def test_main_workspace_exposes_and_locks_preprocess_mode():
     root = Path(__file__).resolve().parents[1] / "src/picture_capture"
     app = (root / "app.py").read_text(encoding="utf-8")
+    preprocess = (root / "ui/preprocess_workflow.py").read_text(encoding="utf-8")
+    render_source = (root / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
     tools = (root / "ui/workspace_tools.py").read_text(encoding="utf-8")
     menu=(root / "ui/compact_task_menus.py").read_text(encoding="utf-8")
     page_controller=(root / "ui/controllers/page.py").read_text(encoding="utf-8")
@@ -1445,8 +1447,11 @@ def test_main_workspace_exposes_and_locks_preprocess_mode():
     assert '("顶端对齐", "居中", "底部对齐")' in menu
     assert 'app.project_footer_buttons.append(button)' in tools
     assert 'and not getattr(app, "_batch_allow_page_navigation", False)' in page_controller
-    for snippet in ("def _preprocess_mode_active(","export_diagnostic_json(","export_summary_csv(","allow_page_navigation: bool = True","_redraw_preprocess_preview(size)"):
+    for snippet in ("def _preprocess_mode_active(", "export_diagnostic_json(", "export_summary_csv("):
+        assert snippet in preprocess
+    for snippet in ("def _preprocess_mode_active(", "allow_page_navigation: bool = True"):
         assert snippet in app
+    assert "_redraw_preprocess_preview(size)" in render_source
     assert "普通编辑已锁定" in app
 
 def test_global_deskew_prefers_reliable_physical_header_rule(
@@ -2036,9 +2041,7 @@ def test_phase7a_reporting_helpers_are_reexported_from_stable_module() -> None:
         image_preprocessing.result_summary
         is image_preprocessing_reporting.result_summary
     )
-    assert image_preprocessing.export_summary_csv.__module__.endswith(
-        "image_preprocessing_reporting"
-    )
+    assert image_preprocessing.export_summary_csv.__module__ == "picture_capture.preprocess.reporting"
 
 
 def test_phase7b_storage_helpers_are_reexported_from_stable_module() -> None:
@@ -2050,9 +2053,7 @@ def test_phase7b_storage_helpers_are_reexported_from_stable_module() -> None:
         assert getattr(image_preprocessing, name) is getattr(
             image_preprocessing_storage, name
         )
-        assert getattr(image_preprocessing, name).__module__.endswith(
-            "image_preprocessing_storage"
-        )
+        assert getattr(image_preprocessing, name).__module__ == "picture_capture.preprocess.storage"
 
 
 def test_phase7c_persistence_helpers_are_reexported_from_stable_module() -> None:
@@ -2068,9 +2069,7 @@ def test_phase7c_persistence_helpers_are_reexported_from_stable_module() -> None
         assert getattr(image_preprocessing, name) is getattr(
             image_preprocessing_persistence, name
         )
-        assert getattr(image_preprocessing, name).__module__.endswith(
-            "image_preprocessing_persistence"
-        )
+        assert getattr(image_preprocessing, name).__module__ == "picture_capture.preprocess.persistence"
     assert (
         image_preprocessing.MANUAL_GEOMETRY_FORMAT
         == image_preprocessing_persistence.MANUAL_GEOMETRY_FORMAT

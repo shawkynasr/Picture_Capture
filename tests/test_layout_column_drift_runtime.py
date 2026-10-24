@@ -6,17 +6,17 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image, ImageDraw
 
-from picture_capture import dictionary_page_design as base
-from picture_capture import layout_detection
-from picture_capture.dictionary_page_design import LayoutLine
-from picture_capture.layout_column_drift import (
+from picture_capture.design import page_design as base
+from picture_capture.layout import detection as layout_detection
+from picture_capture.design.page_design import LayoutLine
+from picture_capture.layout.column_drift import (
     _analysis_left_for_column,
     _left_safety,
     finalize_layout_column_drift,
     remeasure_layout_indents_from_ink,
 )
-from picture_capture.layout_transform import LayoutTransform
-from picture_capture.ordinary_large_head_evidence import (
+from picture_capture.geometry.layout_transform import LayoutTransform
+from picture_capture.ordinary.large_head_evidence import (
     detect_ordinary_large_head_entries,
 )
 
@@ -227,16 +227,16 @@ def test_column_drift_is_static_and_shared_helper_ownership_is_explicit():
     core = (root / "src/picture_capture/bootstrap/core.py").read_text(encoding="utf-8")
     gui = (root / "src/picture_capture/bootstrap/gui.py").read_text(encoding="utf-8")
     worker = (root / "src/picture_capture/bootstrap/worker.py").read_text(encoding="utf-8")
-    policy = (root / "src/picture_capture/dictionary_page_layout_policy.py").read_text(encoding="utf-8")
-    unlined = (root / "src/picture_capture/unlined_physical_rows_resolver.py").read_text(encoding="utf-8")
+    policy = (root / "src/picture_capture/design/layout_policy.py").read_text(encoding="utf-8")
+    unlined = (root / "src/picture_capture/unlined/physical_rows_resolver.py").read_text(encoding="utf-8")
     large_head = (
-        root / "src/picture_capture/ordinary_large_head_evidence.py"
+        root / "src/picture_capture/ordinary/large_head_evidence.py"
     ).read_text(encoding="utf-8")
-    physical = (root / "src/picture_capture/layout_physical_indent.py").read_text(encoding="utf-8")
+    physical = (root / "src/picture_capture/layout/physical_indent.py").read_text(encoding="utf-8")
 
     assert "install_ordinary_large_head_runtime" not in core
     assert "install_ordinary_large_head_role_guard" not in core
-    assert "from .layout_column_drift import finalize_layout_column_drift" in policy
+    assert "from ..layout.column_drift import finalize_layout_column_drift" in policy
     layout_at = policy.index("layout = base.DictionaryPageLayout(")
     finalize_at = policy.index("layout = finalize_layout_column_drift(")
     return_at = policy.index("return layout, page_settings, applied", finalize_at)
@@ -247,7 +247,7 @@ def test_column_drift_is_static_and_shared_helper_ownership_is_explicit():
         assert "install_layout_column_drift_runtime" not in source
     assert not (root / "src/picture_capture/spawn_layout_runtime.py").exists()
     assert not (root / "src/picture_capture/ordinary_large_head_runtime.py").exists()
-    assert "from .layout_column_drift import _analysis_left_for_column" in large_head
+    assert "from ..layout.column_drift import _analysis_left_for_column" in large_head
     assert "strict_candidate_starts_at_row_front" in large_head
     assert "layout_column_drift_runtime" not in large_head
     assert "count = min(256, count)" in physical
@@ -261,8 +261,8 @@ def test_neighbour_tail_bleed_cannot_define_right_body_lane():
     Entire right-column body stays at +3, heads at +52, irrespective of Y.
     No private dictionary text/pixels are part of this fixture.
     """
-    from picture_capture.layout_core_understanding import _resolve_directional_body_lanes
-    from picture_capture.layout_physical_indent import explicit_physical_layout_ops
+    from picture_capture.layout.core_understanding import _resolve_directional_body_lanes
+    from picture_capture.layout.physical_indent import explicit_physical_layout_ops
 
     height, width, ref = 1000, 830, 20.0
     ink = np.zeros((height, width), dtype=bool)
@@ -311,7 +311,7 @@ def test_neighbour_tail_bleed_cannot_define_right_body_lane():
 
 def test_cross_boundary_continuous_genuine_negative_overhang_is_preserved():
     """Do not discard real protruding text spanning the semantic left edge."""
-    from picture_capture.layout_physical_indent import explicit_physical_layout_ops
+    from picture_capture.layout.physical_indent import explicit_physical_layout_ops
 
     ink = np.zeros((100, 680), dtype=bool)
     left = base.ColumnDesign(0, 40, 390, 40)
@@ -336,7 +336,7 @@ def test_cross_boundary_continuous_genuine_negative_overhang_is_preserved():
 
 def test_genuine_moderately_negative_indent_stays_negative_next_to_other_column():
     """A true nearby outdent is preserved even with a blank inner gutter."""
-    from picture_capture.layout_physical_indent import explicit_physical_layout_ops
+    from picture_capture.layout.physical_indent import explicit_physical_layout_ops
 
     ink = np.zeros((100, 680), dtype=bool)
     left = base.ColumnDesign(0, 40, 390, 40)
@@ -360,7 +360,7 @@ def test_genuine_moderately_negative_indent_stays_negative_next_to_other_column(
 
 
 def test_finalizer_diagnostic_counts_foreign_neighbour_tails_without_moving_geometry():
-    from picture_capture.layout_physical_indent import explicit_physical_layout_ops
+    from picture_capture.layout.physical_indent import explicit_physical_layout_ops
 
     img = Image.new("L", (680, 100), color=255)
     ink = np.zeros((100, 680), dtype=bool)
@@ -385,7 +385,7 @@ def test_finalizer_diagnostic_counts_foreign_neighbour_tails_without_moving_geom
 
 def test_isolated_outdented_marker_is_not_called_previous_column_text():
     """A genuine detached left-prefix survives without prior-column support."""
-    from picture_capture.layout_physical_indent import explicit_physical_layout_ops
+    from picture_capture.layout.physical_indent import explicit_physical_layout_ops
 
     ink = np.zeros((100, 680), dtype=bool)
     left = base.ColumnDesign(0, 40, 390, 40)
@@ -411,7 +411,7 @@ def test_isolated_outdented_marker_is_not_called_previous_column_text():
 
 def test_undistorted_right_column_uses_its_inside_ink_not_maximum_probe_radius():
     """A clear 92px potential gutter does not cause 92px applied skew."""
-    from picture_capture.layout_physical_indent import explicit_physical_layout_ops
+    from picture_capture.layout.physical_indent import explicit_physical_layout_ops
 
     ink = np.zeros((600, 3220), dtype=bool)
     left = base.ColumnDesign(0, 101, 1591, 94)
@@ -443,7 +443,7 @@ def test_undistorted_right_column_uses_its_inside_ink_not_maximum_probe_radius()
 
 def test_genuine_outdents_report_actual_ink_distance_not_possible_safety_window():
     """True negative-X ink is retained as a measured 15px outdent."""
-    from picture_capture.layout_physical_indent import explicit_physical_layout_ops
+    from picture_capture.layout.physical_indent import explicit_physical_layout_ops
 
     ink = np.zeros((200, 680), dtype=bool)
     first = base.ColumnDesign(0, 40, 390, 40)
@@ -469,7 +469,7 @@ def test_genuine_outdents_report_actual_ink_distance_not_possible_safety_window(
 
 def test_foreign_tail_rejection_has_zero_accepted_gutter_overhang():
     """Reject foreign source without recording it as real skew."""
-    from picture_capture.layout_physical_indent import explicit_physical_layout_ops
+    from picture_capture.layout.physical_indent import explicit_physical_layout_ops
 
     ink = np.zeros((150, 680), dtype=bool)
     first = base.ColumnDesign(0, 40, 390, 40)

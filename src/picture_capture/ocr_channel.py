@@ -17,7 +17,6 @@ import gc
 from io import BytesIO
 import subprocess
 import threading
-import unicodedata
 from typing import Any, Callable, Iterable
 
 import numpy as np
@@ -25,8 +24,8 @@ from PIL import Image, ImageOps
 
 from .image_utils import normalize_page_rgb
 from .models import AppSettings, resolved_tesseract_language
-from .ocr_engines import find_tesseract, run_google_lens
-from .inference_performance import resolve_inference_policy, paddle_constructor_variants
+from .ocr.engines import find_tesseract, run_google_lens
+from .quality.inference_performance import resolve_inference_policy, paddle_constructor_variants
 
 
 OCR_ENGINE_ORDER: tuple[str, ...] = ("paddle", "tesseract", "lens")
@@ -157,58 +156,9 @@ def resolve_ocr_channel_plan(settings: AppSettings) -> OcrChannelPlan:
     )
 
 
-def channel_text_key(value: object) -> str:
-    """Low-level OCR agreement key; consumers may still apply richer parsing."""
-
-    text = unicodedata.normalize("NFKC", str(value or "")).strip().casefold()
-    return " ".join(text.split())
-
-
-def choose_ocr_text(
-    plan: OcrChannelPlan,
-    choices: Iterable[OcrTextChoice],
-) -> tuple[OcrTextChoice | None, bool]:
-    """Choose text without embedding any separator/headword drawing policy.
-
-    Exact normalized agreement between two enabled voting engines wins. When
-    engines disagree, deterministic channel order is used instead of inventing a
-    geometry/parser score here; higher-level consumers remain free to perform a
-    richer arbitration before calling this helper. Diagnostic-only engines never
-    become the selected text source, even when all voting engines fail.
-    """
-
-    by_engine = {
-        item.engine: item
-        for item in choices
-        if str(item.text or "").strip()
-    }
-    voting = [
-        by_engine[name]
-        for name in plan.voting_engines
-        if name in by_engine
-    ]
-    if not voting:
-        return None, False
-
-    groups: dict[str, list[OcrTextChoice]] = {}
-    for item in voting:
-        key = channel_text_key(item.text)
-        if key:
-            groups.setdefault(key, []).append(item)
-    agreeing = [items for items in groups.values() if len(items) >= 2]
-    if agreeing:
-        agreeing.sort(
-            key=lambda items: (
-                -len(items),
-                min(plan.enabled_engines.index(item.engine) for item in items),
-            )
-        )
-        group = agreeing[0]
-        group.sort(key=lambda item: plan.enabled_engines.index(item.engine))
-        return group[0], True
-
-    return voting[0], False
-
+# Historical OCR-channel imports remain supported. Pure voting is now owned
+# by ocr/text_arbitration; the neutral dataclasses stay here for stable pickles.
+from .ocr.text_arbitration import channel_text_key, choose_ocr_text
 
 def _paddle_language(settings: AppSettings) -> str:
     """Preserve the mature core's Paddle language/model resolution exactly."""
@@ -340,7 +290,7 @@ def _create_paddle_engine(settings: AppSettings) -> Any:
     # Preserve the mature runner's process bootstrap before constructing a new
     # PaddleOCR pipeline. TextDetection and general OCR keep separate caches;
     # dropping the former avoids retaining two heavyweight Paddle pipelines.
-    from .layout_detection import clear_text_detection_cache
+    from .layout.detection import clear_text_detection_cache
     clear_text_detection_cache()
 
     # Paddle 3.x may otherwise re-enable the PIR path after another pipeline has
@@ -348,7 +298,7 @@ def _create_paddle_engine(settings: AppSettings) -> Any:
     # directories registered before importing PaddleOCR.
     import os
     os.environ["FLAGS_enable_pir_api"] = "0"
-    from .windows_gpu import configure_windows_nvidia_dlls
+    from .runtime.windows_gpu import configure_windows_nvidia_dlls
     configure_windows_nvidia_dlls()
 
     try:

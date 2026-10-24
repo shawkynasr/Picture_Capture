@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from picture_capture import marker_refinement_analysis as prep
+from picture_capture.refinement import analysis as prep
 from picture_capture.models import AppSettings
 
 
@@ -23,7 +23,8 @@ def _forbidden(*_args, **_kwargs):
 def test_explicit_refine_uses_selected_per_page_layout_without_ocr_or_denoise(
     monkeypatch, tmp_path,
 ):
-    from picture_capture import dictionary_page_layout_policy, image_utils
+    from picture_capture.design import layout_policy as dictionary_page_layout_policy
+    from picture_capture import image_utils
     settings = AppSettings()
     settings.analysis_denoise_enabled = True
     settings.ordinary_auto_layout = True
@@ -87,7 +88,7 @@ def test_explicit_refine_uses_selected_per_page_layout_without_ocr_or_denoise(
 def test_refine_skips_physical_detector_without_enabled_auto_fields(
     monkeypatch, master,
 ):
-    from picture_capture import dictionary_page_layout_policy
+    from picture_capture.design import layout_policy as dictionary_page_layout_policy
     settings = AppSettings()
     settings.ordinary_auto_layout = master
     for _field, switch in dictionary_page_layout_policy.AUTO_LAYOUT_FIELDS:
@@ -109,7 +110,7 @@ def test_refine_skips_physical_detector_without_enabled_auto_fields(
 
 
 def test_auto_policy_only_updates_checked_fields_and_is_page_local(monkeypatch):
-    from picture_capture import dictionary_page_layout_policy as policy
+    from picture_capture.design import layout_policy as policy
     settings = AppSettings()
     settings.ordinary_auto_layout = True
     for _field, switch in policy.AUTO_LAYOUT_FIELDS:
@@ -179,7 +180,8 @@ def test_auto_policy_only_updates_checked_fields_and_is_page_local(monkeypatch):
 
 
 def test_auto_whitefill_changes_analysis_only_never_writes_ppp(monkeypatch, tmp_path):
-    from picture_capture import layout_illustration_mask, dictionary_page_layout_policy
+    from picture_capture.design import layout_policy as dictionary_page_layout_policy
+    from picture_capture.layout import illustration_mask as layout_illustration_mask
     settings = AppSettings()
     settings.layout_mask_illustrations = True
     settings.layout_mask_illustrations_use_existing = False
@@ -214,7 +216,7 @@ def test_auto_whitefill_changes_analysis_only_never_writes_ppp(monkeypatch, tmp_
 
 
 def test_existing_ppp_whitefill_receives_path_and_does_not_redetect(monkeypatch, tmp_path):
-    from picture_capture import layout_illustration_mask
+    from picture_capture.layout import illustration_mask as layout_illustration_mask
     settings = AppSettings()
     settings.ordinary_auto_layout = False
     settings.layout_mask_illustrations = True
@@ -222,6 +224,12 @@ def test_existing_ppp_whitefill_receives_path_and_does_not_redetect(monkeypatch,
     monkeypatch.setattr(prep, "effective_page_settings", lambda current, *_: current)
     monkeypatch.setattr(prep, "page_template_analysis_image", lambda image, *_: image.copy())
     path = tmp_path / "scan.png"
+    # Exercise the existing-PPP branch, not the absent-PPP identity path.
+    monkeypatch.setattr(
+        "picture_capture.persistence.project_storage.ppp_read_path_for_image",
+        lambda _: tmp_path / "saved.ppp",
+    )
+    (tmp_path / "saved.ppp").write_text("fixture", encoding="utf-8")
     seen = []
 
     def mask(image, effective, *, profile_page_index, **kwargs):
@@ -243,22 +251,30 @@ def test_existing_ppp_whitefill_receives_path_and_does_not_redetect(monkeypatch,
         image.close()
 
 
-def test_missing_ppp_is_not_silently_replaced_by_auto_detection(tmp_path):
+def test_missing_ppp_is_not_silently_replaced_by_auto_detection(tmp_path, monkeypatch):
+    from picture_capture.design import layout_policy as policy
     settings = AppSettings()
     settings.layout_mask_illustrations = True
     settings.layout_mask_illustrations_use_existing = True
+    settings.ordinary_auto_layout = False
+    monkeypatch.setattr(policy, "resolve_page_layout_policy", _forbidden)
     image = _page()
     try:
-        with pytest.raises(FileNotFoundError, match="PPP"):
-            prep.prepare_refinement_analysis(
-                image, settings, 0, source_image_path=tmp_path / "no_page.png",
-            )
+        source, _, analysis = prep.prepare_refinement_analysis(
+            image, settings, 0, source_image_path=tmp_path / "no_page.png",
+        )
+        try:
+            assert analysis.tobytes() == source.tobytes()
+            assert not (tmp_path / "no_page.ppp").exists()
+        finally:
+            analysis.close()
+            source.close()
     finally:
         image.close()
 
 
 def test_disabled_whitefill_does_not_call_detector(monkeypatch):
-    from picture_capture import layout_illustration_mask
+    from picture_capture.layout import illustration_mask as layout_illustration_mask
     settings = AppSettings()
     settings.ordinary_auto_layout = False
     settings.layout_mask_illustrations = False
@@ -276,7 +292,8 @@ def test_disabled_whitefill_does_not_call_detector(monkeypatch):
 
 
 def test_refine_processes_all_existing_entries_including_manual(monkeypatch, tmp_path):
-    from picture_capture import processing_core, marker_refinement_top_edge
+    from picture_capture import processing_core
+    from picture_capture.refinement import top_edge as marker_refinement_top_edge
 
     @dataclass
     class Row:
@@ -331,10 +348,9 @@ def test_refine_processes_all_existing_entries_including_manual(monkeypatch, tmp
 def test_full_refine_pipeline_uses_per_page_column_width_and_line_height(
     monkeypatch, tmp_path,
 ):
-    from picture_capture import (
-        dictionary_page_layout_policy as policy,
-        marker_refinement_top_edge, processing_core,
-    )
+    from picture_capture.design import layout_policy as policy
+    from picture_capture import processing_core
+    from picture_capture.refinement import top_edge as marker_refinement_top_edge
 
     @dataclass
     class Row:
@@ -396,7 +412,8 @@ def test_full_refine_pipeline_uses_per_page_column_width_and_line_height(
             )
             results.append((refined[0].y, stats["moved"]))
         assert results == [(37, 1), (37, 1)]
-        assert seen == [(20, 10, 52, 42), (30, 10, 77, 67)]
+        # Full source column with +/- half-gutter, clipped to image bounds.
+        assert seen == [(20, 0, 77, 42), (30, 0, 102, 67)]
         assert entry.y == 40
         assert settings.character_height not in (20, 30)
     finally:

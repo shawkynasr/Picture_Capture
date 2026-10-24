@@ -2,6 +2,33 @@
 
 This is the crash-recovery checkpoint for the modular-architecture refactor. GitHub live state is authoritative: before any production write, revalidate `main`, open PRs, relevant callers/import order, and current tests.
 
+## Current root-ownership checkpoint (2026-10-23)
+
+For the current physical module classification, use
+[`ROOT_MODULE_CLASSIFICATION_20261023.md`](../architecture/ROOT_MODULE_CLASSIFICATION_20261023.md)
+and the latest entries in
+[`PACKAGE_OWNERSHIP_ROADMAP.md`](../architecture/PACKAGE_OWNERSHIP_ROADMAP.md).
+Architecture/OCR and the 24-method preprocessing plus
+12-method batch-workflow GUI extractions are merged through #648
+(`main@a53d8611`, full previous CI success). Current branch
+`refactor/562-gui-project-session-lifecycle` relocates **nine related
+project center, open/restore project, and page navigation/load methods**
+to `ui/project_session_workflow.py`, retaining the native Tk method
+signatures/defaults/docstrings, the static tooltip and original
+callback dispatch. A frozen `ProjectSessionDeps` captures **30 current
+app module helpers** per call and seven owner-local relative imports
+are updated solely for package placement. All nine function bodies
+match merged main after reversing dependency aliases and relative
+imports. Source `app.py` **706512→665254 normalized bytes**,
+net reduction **41258**, strict additional cap **665270**,
+unchanged historical oversized baseline and 15 root modules.
+Targeted Tk adapter, Project loader/page handoff and import isolation
+tests plus architecture AST guard were added. Exact-head complete
+six-platform CI, CodeQL/reviews and independent postmerge main
+CI still require confirmation. Native GPU/CUDA, real project GUI
+and scanned-page manual parity also remain outstanding.
+Historical recovery log continues below.
+
 ## Current phase
 **Phase 13 — explicit Layout composition migration is underway. Phase 13A design is complete, and Phase 13B1 immutable primitive-ops foundation is complete. Remaining Phase 13B dependency propagation has not yet been implemented.**
 

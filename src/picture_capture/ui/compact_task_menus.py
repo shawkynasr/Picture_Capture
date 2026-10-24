@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 from .compact_layout_profile_menu import LAYOUT_ROWS, build_layout_profile_menu
 from .crop_width_equivalence import CropWidthEquivalence
-from ..line_diff_bookmarks import bookmark_modified_line_pages
+from ..refinement.line_diff_bookmarks import bookmark_modified_line_pages
 
 def _row(panel: ttk.Frame) -> ttk.Frame:
     frame = ttk.Frame(panel)
@@ -224,7 +224,7 @@ def build_ocr_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     traditional_only.append(row)
     _check(row, "Google Lens", app.quick_bool_vars["paddle_enable_lens"],
            app._quick_parameter_changed)
-    from picture_capture.ocr_action_guard import LENS_MODE_VALUES
+    from picture_capture.ocr.action_guard import LENS_MODE_VALUES
     _select(row, app.lens_mode_var, tuple(LENS_MODE_VALUES), width=13,
             command=app._quick_parameter_changed)
 
@@ -286,7 +286,7 @@ def build_ocr_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
              "图解页只使用本地 OCR，不发送 Lens。",
         wraplength=280, justify="left",
     ).pack(fill="x")
-    from ..illustrated_profile import effective_page_kind
+    from ..illustration.profile import effective_page_kind
     def refresh():
         illustrated_row.pack_forget()
         for row in traditional_only:
@@ -333,7 +333,7 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     panel = _panel(parent)
     ordinary = ttk.Frame(panel)
     illustrated = ttk.Frame(panel)
-    from ..illustrated_profile import effective_page_kind
+    from ..illustration.profile import effective_page_kind
     from .illustrated_dictionary_window import open_illustrated_dictionary_editor
     for group in ACTION_GROUPS:
         if group is None:

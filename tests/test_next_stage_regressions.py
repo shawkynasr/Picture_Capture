@@ -15,7 +15,7 @@ from picture_capture.app import (
     transformed_entry_anchor, vertical_marker_contact_gap, vertical_ocr_menu_layout,
     vertical_overlay_layout,
 )
-from picture_capture.dictionary_profile import (
+from picture_capture.profile.dictionary import (
     apply_project_profile_components, effective_project_profile_id,
     load_dictionary_profile, profile_symbol_inventory_defaults,
     profile_tail_structure_defaults, write_project_profile,
@@ -23,8 +23,8 @@ from picture_capture.dictionary_profile import (
 from picture_capture.models import (
     AppSettings, Entry, ProjectState, project_cover_path, project_page_images,
 )
-from picture_capture.layout_transform import LayoutTransform
-from picture_capture.layout_detection import _analysis_ink_mask
+from picture_capture.geometry.layout_transform import LayoutTransform
+from picture_capture.layout.detection import _analysis_ink_mask
 from picture_capture.processing import (
     _collapse_ordinary_oversized_cjk_split_markers, _column_tracking_dimensions,
     _recover_ordinary_oversized_cjk_missing_markers,
@@ -35,7 +35,7 @@ from picture_capture.processing import (
     ordinary_page_layout_settings, ocr_existing_entry_words_from_markers,
     refine_existing_entries,
 )
-from picture_capture.profile_semantics import (
+from picture_capture.profile.semantics import (
     apply_headword_profile, apply_headword_tuning, apply_reading_choice, configured_body_page_indices,
     effective_page_settings,
     entry_allowed_by_page_template, excluded_source_side, excluded_source_side_percent,
@@ -56,19 +56,19 @@ from picture_capture.paddle_headwords import (
     run_paddle_band, unwrap_column_band, _separator_analysis_x_bounds,
     _recover_oversized_cjk_ocr_records,
 )
-from picture_capture.profile_setup import (
+from picture_capture.profile.setup import (
     _normalize_cjk_visual_symbol_roles,
     _visual_marker_capture_defaults,
 )
-from picture_capture.visual_marker_templates import (
+from picture_capture.visual.marker_templates import (
     build_visual_marker_sample, match_visual_marker_template,
     parse_visual_marker_samples, serialize_visual_marker_samples,
     split_configured_symbols,
 )
-from picture_capture.project_storage import profile_path, qt_root, settings_path
-from picture_capture.picdic import PicDicBuildCancelled, build_picdic_package
+from picture_capture.persistence.project_storage import profile_path, qt_root, settings_path
+from picture_capture.io.picdic import PicDicBuildCancelled, build_picdic_package
 from picture_capture.training_export import TrainingExportCancelled, make_training_zip
-from picture_capture.recent_projects import (
+from picture_capture.project.recent_projects import (
     load_recent_projects, recent_project_details, remove_recent_project, touch_recent_project,
 )
 
@@ -993,10 +993,10 @@ def test_recent_project_details_expose_requested_columns(tmp_path):
 def test_recent_projects_dialog_uses_modern_card_information_hierarchy():
     source = (
         Path(__file__).resolve().parents[1]
-        / "src" / "picture_capture" / "app.py"
+        / "src" / "picture_capture" / "ui/project_session_workflow.py"
     ).read_text(encoding="utf-8")
-    start = source.index("    def open_recent_project(self) -> None:")
-    end = source.index("\n    @staticmethod", start)
+    start = source.index("def open_recent_project(")
+    end = source.index("\ndef _attach_tooltip(", start)
     text = source[start:end]
 
     assert 'dialog.title("项目中心")' in text
@@ -1462,6 +1462,7 @@ def test_main_workspace_modern_styles_are_scoped_and_dense():
 def test_new_project_sidebar_defaults_do_not_overwrite_existing_session_preferences():
     source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
     text = source.read_text(encoding="utf-8")
+    project_session = (source.parent / "ui/project_session_workflow.py").read_text(encoding="utf-8")
 
     startup = text[
         text.index("        self.section_expanded = {"):
@@ -1480,8 +1481,8 @@ def test_new_project_sidebar_defaults_do_not_overwrite_existing_session_preferen
     ):
         assert expected in method
     assert "persist=False" in method
-    assert "if launch_profile_setup:" in text
-    assert "self._apply_new_project_sidebar_defaults()" in text
+    assert "if launch_profile_setup:" in project_session
+    assert "self._apply_new_project_sidebar_defaults()" in project_session
 
 
 def test_binary_preview_and_font_scaling_are_display_only():
@@ -2286,7 +2287,7 @@ def test_layout_percentage_helpers_preserve_pixel_backend_contract():
     assert "_build_quick_settings(" not in text
     detect = (
         Path(__file__).resolve().parents[1] / "src" /
-        "picture_capture" / "layout_detection_actions.py"
+        "picture_capture" / "ui/layout_detection_actions.py"
     ).read_text(encoding="utf-8")
     detect = detect.split("def detect_layout_current(self) -> None:", 1)[1].split(
         "def detect_layout_consistency_selected", 1
@@ -2427,7 +2428,7 @@ def test_project_profile_headword_examples_are_packaged():
     assert "data/headword_examples/extended/" not in pyproject
 
     dictionary_source = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "dictionary_profile.py"
+        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "profile/dictionary.py"
     ).read_text(encoding="utf-8")
     app_source = (
         Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
@@ -2439,7 +2440,7 @@ def test_project_profile_headword_examples_are_packaged():
 
 
 def test_project_profile_wizard_uses_analysis_as_a_setup_aid_then_stable_columns():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "profile_setup.py"
+    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "profile/setup.py"
     text = source.read_text(encoding="utf-8")
     assert "代表页会自动分析并建议栏数；确认后作为本项目的稳定栏数使用。" in text
     assert 's.layout_columns_policy = "fixed"' in text
@@ -2530,7 +2531,7 @@ def test_project_profile_wizard_uses_analysis_as_a_setup_aid_then_stable_columns
     assert "def _render_validation_result" in text
     assert "width = min(work_w, max(720, int(screen_w * 0.80)))" in text
     assert "return screen_work_area(widget)" in text
-    ui_compat = (Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui_compat.py").read_text(encoding="utf-8")
+    ui_compat = (Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "compat.py").read_text(encoding="utf-8")
     assert "SystemParametersInfoW" in ui_compat
     assert "height = max(1, int(work_h * 0.90))" in text
     assert "x = work_x + max(0, (work_w - width) // 2)" in text
@@ -2831,7 +2832,7 @@ def test_complete_headword_structure_round_trips_in_v3_sidecar(tmp_path):
 def test_profile_setup_exposes_complete_headword_structure_controls():
     source = (
         Path(__file__).resolve().parents[1]
-        / "src" / "picture_capture" / "profile_setup.py"
+        / "src" / "picture_capture" / "profile/setup.py"
     )
     text = source.read_text(encoding="utf-8")
     assert "完整词头结构（词头前 + 词头本体 + 词头后）" in text
@@ -3112,7 +3113,7 @@ def test_visual_marker_detector_can_use_dictionary_template_without_generic_fami
 def test_visual_marker_capture_uses_source_pixel_zoom_controls():
     source = (
         Path(__file__).resolve().parents[1]
-        / "src" / "picture_capture" / "visual_marker_ui.py"
+        / "src" / "picture_capture" / "visual/marker_ui.py"
     )
     text = source.read_text(encoding="utf-8")
     assert "self.zoom_percent = 100" in text
@@ -3171,7 +3172,7 @@ def test_source_pixel_settings_never_scale_against_page_width():
     assert geometry_1400.top == geometry_4200.top
 
 def test_project_profile_exposes_clickable_column_left_line_nudging():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "profile_setup.py"
+    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "profile/setup.py"
     text = source.read_text(encoding="utf-8")
     assert 'text="栏左线微调"' in text
     assert "点击右侧预览中的栏左线选择；选中线显示为橙色" in text
@@ -3199,7 +3200,7 @@ def test_project_profile_exposes_clickable_column_left_line_nudging():
 
 def test_project_profile_validation_masks_remain_translucent():
     from picture_capture.processing import ColumnPath, Geometry
-    from picture_capture.profile_setup import ProjectProfileWizard
+    from picture_capture.profile.setup import ProjectProfileWizard
 
     image = Image.new("RGB", (100, 100), "white")
     geometry = Geometry(
@@ -3231,7 +3232,7 @@ def test_project_profile_wizard_is_the_normal_entry_path():
     assert "launch_profile_setup=not existing_project" in project_controller_source
 
     profile_source = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "profile_setup.py"
+        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "profile/setup.py"
     ).read_text(encoding="utf-8")
     wizard_start = profile_source.index("class ProjectProfileWizard(tk.Toplevel):")
     wizard_end = profile_source.index("    def _build_vars(self) -> None:", wizard_start)
@@ -3280,9 +3281,9 @@ def test_vb_ordinary_defaults_are_not_replaced_by_scale_heuristics():
 
     root = Path(__file__).resolve().parents[1]
     app_text = (root / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
-    profile_text = (root / "src" / "picture_capture" / "profile_setup.py").read_text(encoding="utf-8")
+    profile_text = (root / "src" / "picture_capture" / "profile/setup.py").read_text(encoding="utf-8")
     layout_actions = (root / "src" / "picture_capture" /
-                      "layout_detection_actions.py").read_text(encoding="utf-8")
+                      "ui/layout_detection_actions.py").read_text(encoding="utf-8")
     assert "body_indent_was_auto" in layout_actions
     assert "horizontal_tolerance_was_auto" in layout_actions
     assert 'if "character_height" in values:' in layout_actions
@@ -3403,7 +3404,7 @@ def test_ordinary_only_controls_stay_out_of_main_layout_section():
     normal_checks_end = schema.index("OCR_COMMON_CHECKS = (", normal_checks_start)
     normal_checks = schema[normal_checks_start:normal_checks_end]
     assert '("自动精修横线 Y", "paddle_refine_separator_y")' not in normal_checks
-    assert '("自动画线 Y 精修（手动按钮独立）", "paddle_refine_separator_y")' in schema
+    assert '("自动画线 Y 精修（含墨迹安全检查）", "paddle_refine_separator_y")' in schema
     assert '("使用自动版面参数", "ordinary_auto_layout")' in normal_checks
 
     # Ordinary-only controls belong in Settings Center, not the compact
@@ -3543,7 +3544,7 @@ def test_column_tracking_percentages_scale_with_page_geometry():
 
 
 def test_ordinary_auto_layout_applies_only_checked_page_specific_fields(monkeypatch):
-    import picture_capture.layout_detection as layout_detection
+    import picture_capture.layout.detection as layout_detection
 
     estimate = SimpleNamespace(
         columns=3,
@@ -3826,6 +3827,7 @@ def test_vertical_main_editor_is_a_real_text_widget_not_a_canvas_proxy():
 def test_round1_blocking_ui_paths_use_background_workers():
     source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
     text = source.read_text(encoding="utf-8")
+    project_session = (source.parent / "ui/project_session_workflow.py").read_text(encoding="utf-8")
 
     assert "def _start_ui_worker(" in text
     assert "self._ui_worker_queue.put(event)" in text
@@ -3843,7 +3845,7 @@ def test_round1_blocking_ui_paths_use_background_workers():
     assert "self.show_environment_center()" in text[main_check:main_check_end]
 
     environment_center = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "environment_center.py"
+        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui/environment_center.py"
     ).read_text(encoding="utf-8")
     refresh_start = environment_center.index("    def refresh(self) -> None:")
     refresh_end = environment_center.index("\n    def _open_ocr_settings", refresh_start)
@@ -3855,39 +3857,39 @@ def test_round1_blocking_ui_paths_use_background_workers():
         Path(__file__).resolve().parents[1]
         / "src" / "picture_capture" / "ui" / "controllers" / "page.py"
     ).read_text(encoding="utf-8")
-    page_request = text.index("    def _request_page_load(", app_start)
-    page_load = text.index("    def load_page(", page_request)
-    page_block = text[page_request:page_load]
+    page_request = project_session.index("def _request_page_load(")
+    page_load = project_session.index("def load_page(", page_request)
+    page_block = project_session[page_request:page_load]
     assert "self.page_controller.request_page_load(" in page_block
     assert "with Image.open(page) as opened:" in page_controller
     assert 'app._start_ui_worker("page-load"' in page_controller
-    select_start = text.index("    def on_page_select(", app_start)
-    assert "self.page_controller.on_page_select(_event)" in text[select_start:page_request]
+    select_start = project_session.index("def on_page_select(")
+    assert "self.page_controller.on_page_select(_event)" in project_session[select_start:page_request]
 
-    project_start = text.index("    def _load_project(", app_start)
-    project_end = text.index("\n    def on_page_select", project_start)
-    project_block = text[project_start:project_end]
-    worker_pos = project_block.index("        def worker():")
-    done_pos = project_block.index("        def done(result)")
+    project_start = project_session.index("def _load_project(")
+    project_end = project_session.index("\ndef on_page_select", project_start)
+    project_block = project_session[project_start:project_end]
+    worker_pos = project_block.index("    def worker():")
+    done_pos = project_block.index("    def done(result)")
     assert worker_pos < project_block.index("migrate_legacy_project(", worker_pos) < done_pos
     assert worker_pos < project_block.index("ProjectState.open(root)", worker_pos) < done_pos
     assert worker_pos < project_block.index("with Image.open(page) as opened:", worker_pos) < done_pos
     assert "self._start_ui_worker(" in project_block
     assert '"project-load", worker, done, failed, wait_on_close=True' in project_block
 
-    recent_start = text.index("    def open_recent_project(", app_start)
-    recent_end = text.index("\n    @staticmethod\n    def _attach_tooltip", recent_start)
-    recent_block = text[recent_start:recent_end]
-    rebuild_start = recent_block.index("        def rebuild(")
-    refresh_start = recent_block.index("        def refresh_recent_data(")
+    recent_start = project_session.index("def open_recent_project(")
+    recent_end = project_session.index("\ndef _attach_tooltip(", recent_start)
+    recent_block = project_session[recent_start:recent_end]
+    rebuild_start = recent_block.index("    def rebuild(")
+    refresh_start = recent_block.index("    def refresh_recent_data(")
     rebuild_block = recent_block[rebuild_start:refresh_start]
     assert "recent_project_details(" not in rebuild_block
     assert "Image.open(" not in rebuild_block
     assert "details_with_cache(rows)" in recent_block[refresh_start:]
     assert "load_project_center_previews(details)" in recent_block[refresh_start:]
     package = source.parent
-    metadata_source = (package / "project_center_metadata_cache.py").read_text(encoding="utf-8")
-    preview_source = (package / "project_center_preview_cache.py").read_text(encoding="utf-8")
+    metadata_source = (package / "project" / "metadata_cache.py").read_text(encoding="utf-8")
+    preview_source = (package / "project" / "preview_cache.py").read_text(encoding="utf-8")
     assert "recent_project_details(row)" in metadata_source
     assert "load_project_center_preview(root, Path(preview_text))" in preview_source
 
@@ -3932,7 +3934,7 @@ def test_round1_picdic_cancel_is_atomic(tmp_path):
 def test_round2_heavy_finalizers_and_review_crops_stay_off_tk():
     root = Path(__file__).resolve().parents[1]
     app_text = (root / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
-    profile_text = (root / "src" / "picture_capture" / "profile_setup.py").read_text(encoding="utf-8")
+    profile_text = (root / "src" / "picture_capture" / "profile/setup.py").read_text(encoding="utf-8")
     export_controller_text = (
         root / "src" / "picture_capture" / "ui" / "controllers" / "export.py"
     ).read_text(encoding="utf-8")
@@ -3957,7 +3959,7 @@ def test_round2_heavy_finalizers_and_review_crops_stay_off_tk():
     assert 'app._start_ui_worker(' in done
 
     layout_text = (
-        root / "src" / "picture_capture" / "layout_detection_actions.py"
+        root / "src" / "picture_capture" / "ui/layout_detection_actions.py"
     ).read_text(encoding="utf-8")
     layout = layout_text.split("def detect_layout_consistency_selected(", 1)[1]
     done_start = layout.index("    def done(")
@@ -3972,11 +3974,9 @@ def test_round2_heavy_finalizers_and_review_crops_stay_off_tk():
     review_start = app_text.index("class ReviewWindow")
     review_end = app_text.index("class PictureCaptureApp", review_start)
     review = app_text[review_start:review_end]
-    request_start = review.index("    def _request_render_rows(")
-    render_start = review.index("    def render_rows(", request_start)
-    render_end = review.index("\n    def _candidate_for_entry", render_start)
-    request = review[request_start:render_start]
-    render = review[render_start:render_end]
+    review_render_owner = (root / "src/picture_capture/ui/review_workspace_workflow.py").read_text(encoding="utf-8")
+    request = review_render_owner.split("def _request_render_rows(", 1)[1].split("\ndef render_rows(", 1)[0]
+    render = review_render_owner.split("def render_rows(", 1)[1]
     assert "with Image.open(page) as opened:" in request
     assert "Image.Resampling.LANCZOS" in request
     assert "self.parent._start_ui_worker(" in request
@@ -3985,9 +3985,8 @@ def test_round2_heavy_finalizers_and_review_crops_stay_off_tk():
     # The UI-only renderer delegates PhotoImage materialization to a method,
     # keeping all PIL decoding and resizing in the background request worker.
     assert "self._ordinary_review_photo(index)" in render
-    photo_start = review.index("    def _ordinary_review_photo(")
-    photo_end = review.index("\n    def set_active(", photo_start)
-    photo = review[photo_start:photo_end]
+    crop_owner = (root / "src/picture_capture/ui/review_crop_actions.py").read_text(encoding="utf-8")
+    photo = crop_owner.split("def _ordinary_review_photo(", 1)[1]
     assert "ImageTk.PhotoImage(" in photo
     assert "self._review_display_crops[index]" in photo
     assert "themed_display_image(crop, self.parent.appearance_mode)" in photo
@@ -4034,9 +4033,10 @@ def test_round3_long_tail_ui_paths_are_backgrounded_and_snapshotted():
 
     app_start = text.index("class PictureCaptureApp")
 
-    reload_start = text.index("    def _request_wordslist_reload(", app_start)
-    reload_end = text.index("\n    def open_recent_project", reload_start)
-    reload_block = text[reload_start:reload_end]
+    lexicon_owner = (root / "src/picture_capture/ui/lexicon_compare_workflow.py").read_text(encoding="utf-8")
+    reload_start = lexicon_owner.index("def _request_wordslist_reload(")
+    reload_end = lexicon_owner.index("\ndef import_legacy_words(", reload_start)
+    reload_block = lexicon_owner[reload_start:reload_end]
     assert "read_noncomment_lines(path)" in reload_block
     assert 'self._start_ui_worker("wordslist-reload"' in reload_block
 
@@ -4048,8 +4048,9 @@ def test_round3_long_tail_ui_paths_are_backgrounded_and_snapshotted():
     review_start = text.index("class ReviewWindow")
     review_end = text.index("class PictureCaptureApp", review_start)
     review = text[review_start:review_end]
-    assert "self.parent._request_wordslist_reload(" in review
-    assert "reload_wordslist_reference(Path(chosen)" not in review
+    reference = (root / "src/picture_capture/ui/review_reference_workflow.py").read_text(encoding="utf-8")
+    assert "self.parent._request_wordslist_reload(" in reference
+    assert "reload_wordslist_reference(Path(chosen)" not in reference
 
     order_start = text.index("    def check_headword_order(", app_start)
     order_end = text.index("\n    def _show_text_report", order_start)
@@ -4087,13 +4088,14 @@ def test_round3_long_tail_ui_paths_are_backgrounded_and_snapshotted():
     current_block = detection_text[current_start:current_end]
     assert "app._start_batch_task(" in current_block
 
-    for name, next_name in (
-        ("ocr_current", "export_text"),
-        ("import_legacy_words", "_default_old_new_compare_source"),
+    for source, name, next_name in (
+        (text, "ocr_current", "export_text"),
+        (lexicon_owner, "import_legacy_words", "_default_old_new_compare_source"),
     ):
-        start = text.index(f"    def {name}(", app_start)
-        end = text.index(f"\n    def {next_name}(", start)
-        block = text[start:end]
+        prefix = "    " if source is text else ""
+        start = source.index(f"{prefix}def {name}(")
+        end = source.index(f"\n{prefix}def {next_name}(", start)
+        block = source[start:end]
         assert "self._start_batch_task(" in block
 
     fill_start = text.index("    def fill_existing_headwords(", app_start)
@@ -4116,10 +4118,9 @@ def test_round3_long_tail_ui_paths_are_backgrounded_and_snapshotted():
     done_start = controller_fill.index("        def done(", worker_start)
     assert "app._word_fill_source_mapping = mapping" in controller_fill[done_start:]
 
-    prefetch_start = review.index("    def _schedule_adjacent_preload(")
-    prefetch_end = review.index("\n    def change_page(", prefetch_start)
-    prefetch = review[prefetch_start:prefetch_end]
-    worker_start = prefetch.index("            def worker(")
+    page_owner = (root / "src/picture_capture/ui/review_page_lifecycle.py").read_text(encoding="utf-8")
+    prefetch = page_owner.split("def _schedule_adjacent_preload(", 1)[1].split("\ndef change_page(", 1)[0]
+    worker_start = prefetch.index("        def worker(")
     worker = prefetch[worker_start:]
     assert "local_anchor_index=anchor_index" in worker
     assert "self.parent.current_index" not in worker
@@ -4160,7 +4161,7 @@ def test_round3_wordslist_reader_does_not_materialize_full_text_source():
 
 def test_concurrency_atomic_text_replace_failure_preserves_previous_file(tmp_path, monkeypatch):
     import pytest
-    import picture_capture.formats as formats
+    import picture_capture.io.formats as formats
 
     target = tmp_path / "page.pdic"
     target.write_text("old-complete\n", encoding="utf-8")
@@ -4181,7 +4182,7 @@ def test_concurrency_atomic_text_replace_failure_preserves_previous_file(tmp_pat
 
 def test_concurrency_picdic_pair_rolls_back_when_second_publish_fails(tmp_path, monkeypatch):
     import pytest
-    import picture_capture.picdic as picdic
+    import picture_capture.io.picdic as picdic
 
     root = tmp_path / "dictionary"
     pww = qt_root(root) / "PWW"
@@ -4233,9 +4234,10 @@ def test_focused_filter_streams_complete_batches_and_prefetches_next_batch():
     review_end = app.index("class PictureCaptureApp", review_start)
     review = app[review_start:review_end]
 
-    focused_start = review.index("    def run_focused_filter(")
-    focused_end = review.index("\n    def _render_filter_batch(", focused_start)
-    focused = review[focused_start:focused_end]
+    focused = (
+        root / "src/picture_capture/ui/focused_filter_workflow.py"
+    ).read_text(encoding="utf-8")
+    assert "return _focused_filter.run_focused_filter(self, _focused_filter_deps())" in review
     assert "needed_for_next" in focused
     assert "if len(additions) >= needed_for_next:" in focused
     assert "start_remaining_scan(" in focused
@@ -4249,7 +4251,8 @@ def test_focused_filter_streams_complete_batches_and_prefetches_next_batch():
 def test_concurrency_review_tracks_critical_workers_and_stale_results():
     root = Path(__file__).resolve().parents[1]
     app = (root / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
-    profile = (root / "src" / "picture_capture" / "profile_setup.py").read_text(encoding="utf-8")
+    profile = (root / "src" / "picture_capture" / "profile/setup.py").read_text(encoding="utf-8")
+    project_session = (root / "src" / "picture_capture" / "ui/project_session_workflow.py").read_text(encoding="utf-8")
 
     worker_start = app.index("    def _ui_worker_key_active(")
     worker_end = app.index("\n    def _configure_main_workspace_styles", worker_start)
@@ -4269,15 +4272,18 @@ def test_concurrency_review_tracks_critical_workers_and_stale_results():
     assert "self.withdraw()" in close
     assert "正在完成后台文件操作" in close
 
-    project_start = app.index("    def _load_project(")
-    project_end = app.index("\n    def on_page_select", project_start)
-    project = app[project_start:project_end]
+    project_start = project_session.index("def _load_project(")
+    project_end = project_session.index("\ndef on_page_select", project_start)
+    project = project_session[project_start:project_end]
     assert 'self._ui_worker_key_active("project-load")' in project
     assert 'self._ui_worker_key_active("profile-validation")' in project
     assert 'wait_on_close=True' in project
 
-    sequential = app[app.index("    def _start_batch_task("):app.index("    def _start_parallel_batch_task(")]
-    parallel = app[app.index("    def _start_parallel_batch_task("):app.index("    def _poll_batch_queue(")]
+    batch = (root / "src" / "picture_capture" / "ui" / "batch_workflow.py").read_text(encoding="utf-8")
+    assert "return _batch_workflow._start_batch_task(" in app
+    assert "return _batch_workflow._start_parallel_batch_task(" in app
+    sequential = batch[batch.index("def _start_batch_task("):batch.index("def _start_parallel_batch_task(")]
+    parallel = batch[batch.index("def _start_parallel_batch_task("):batch.index("def _poll_batch_queue(")]
     for block in (sequential, parallel):
         assert 'self._ui_worker_key_active("project-load")' in block
         assert 'self._ui_worker_key_active("profile-validation")' in block
@@ -4318,14 +4324,14 @@ def test_concurrency_review_atomic_ocr_cache_and_timeouts_are_enforced():
 def test_concurrency_review_workers_use_snapshots_not_live_app_state():
     root = Path(__file__).resolve().parents[1]
     app = (root / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
-    profile = (root / "src" / "picture_capture" / "profile_setup.py").read_text(encoding="utf-8")
+    profile = (root / "src" / "picture_capture" / "profile/setup.py").read_text(encoding="utf-8")
 
     check_start = app.index("    def check_ocr_engines(self) -> None:", app.index("class PictureCaptureApp"))
     check_end = app.index("\n    def detect_layout_current", check_start)
     check = app[check_start:check_end]
     assert "self.show_environment_center()" in check
 
-    environment_center = (root / "src" / "picture_capture" / "environment_center.py").read_text(encoding="utf-8")
+    environment_center = (root / "src" / "picture_capture" / "ui/environment_center.py").read_text(encoding="utf-8")
     refresh_start = environment_center.index("    def refresh(self) -> None:")
     refresh_end = environment_center.index("\n    def _open_ocr_settings", refresh_start)
     refresh = environment_center[refresh_start:refresh_end]
@@ -4378,8 +4384,12 @@ def test_concurrency_review_workers_use_snapshots_not_live_app_state():
 def test_concurrency_audit_p0_p1_guards_are_present():
     root = Path(__file__).resolve().parents[1]
     app = (root / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
-    profile = (root / "src" / "picture_capture" / "profile_setup.py").read_text(encoding="utf-8")
-    training = (root / "src" / "picture_capture" / "training_export.py").read_text(encoding="utf-8")
+    profile = (root / "src" / "picture_capture" / "profile/setup.py").read_text(encoding="utf-8")
+    project_session = (root / "src" / "picture_capture" / "ui/project_session_workflow.py").read_text(encoding="utf-8")
+    # The ZIP publisher was physically moved under training/ for Issue #562.
+    training = (
+        root / "src" / "picture_capture" / "training" / "zip_publish.py"
+    ).read_text(encoding="utf-8")
     export_controller = (
         root / "src" / "picture_capture" / "ui" / "controllers" / "export.py"
     ).read_text(encoding="utf-8")
@@ -4388,9 +4398,9 @@ def test_concurrency_audit_p0_p1_guards_are_present():
     poll_end = app.index("\n    def _configure_main_workspace_styles", poll_start)
     assert "_ui_worker_active" in app[poll_start:poll_end]
 
-    load_start = app.index("    def _load_project(")
-    load_end = app.index("\n    def on_page_select", load_start)
-    load = app[load_start:load_end]
+    load_start = project_session.index("def _load_project(")
+    load_end = project_session.index("\ndef on_page_select", load_start)
+    load = project_session[load_start:load_end]
     assert "root == Path(self.project.root).expanduser().resolve()" in load
     assert load.index("root == Path(self.project.root).expanduser().resolve()") < load.index("def worker():")
 
@@ -4419,7 +4429,7 @@ def test_concurrency_audit_p0_p1_guards_are_present():
 
 def test_project_profile_legacy_workers_drop_results_while_closing():
     root = Path(__file__).resolve().parents[1]
-    text = (root / "src" / "picture_capture" / "profile_setup.py").read_text(encoding="utf-8")
+    text = (root / "src" / "picture_capture" / "profile/setup.py").read_text(encoding="utf-8")
     assert "self._closing = False" in text
     for name in (
         "_start_sample_thumbnail_load",
@@ -4556,11 +4566,14 @@ def test_headword_order_finalizer_blocks_new_batches_until_snapshot_report_finis
     root = Path(__file__).resolve().parents[1]
     text = (root / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
 
-    sequential_start = text.index("    def _start_batch_task(")
-    parallel_start = text.index("    def _start_parallel_batch_task(", sequential_start)
-    sequential = text[sequential_start:parallel_start]
-    parallel_end = text.index("\n    def _poll_batch_queue", parallel_start)
-    parallel = text[parallel_start:parallel_end]
+    batch = (root / "src" / "picture_capture" / "ui" / "batch_workflow.py").read_text(encoding="utf-8")
+    assert "return _batch_workflow._start_batch_task(" in text
+    assert "return _batch_workflow._start_parallel_batch_task(" in text
+    sequential_start = batch.index("def _start_batch_task(")
+    parallel_start = batch.index("def _start_parallel_batch_task(", sequential_start)
+    sequential = batch[sequential_start:parallel_start]
+    parallel_end = batch.index("\ndef _poll_batch_queue", parallel_start)
+    parallel = batch[parallel_start:parallel_end]
     expected = 'self._ui_worker_key_active("headword-order-finalize")'
     assert expected in sequential
     assert expected in parallel
@@ -5492,7 +5505,7 @@ def test_old_cjk_visual_settings_migrate_bracket_role_once(tmp_path):
 def test_cjk_profile_ui_explains_bracket_role_at_the_controls():
     source = (
         Path(__file__).resolve().parents[1]
-        / "src" / "picture_capture" / "profile_setup.py"
+        / "src" / "picture_capture" / "profile/setup.py"
     ).read_text(encoding="utf-8")
     assert "不包括【括号】" in source
     assert "【不要填这里】" in source
@@ -5500,10 +5513,10 @@ def test_cjk_profile_ui_explains_bracket_role_at_the_controls():
 
 
 def test_selected_paddle_cache_compaction_is_scoped_and_preserves_reusable_ocr():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
+    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "page_scope_workflow.py"
     text = source.read_text(encoding="utf-8")
-    start = text.index("    def cleanup_paddleocr_temp_selected_scope(self) -> None:")
-    end = text.index("    def jump_to_page_spec", start)
+    start = text.index("def cleanup_paddleocr_temp_selected_scope(")
+    end = text.index("def jump_to_page_spec(", start)
     block = text[start:end]
     assert "indices = self.selected_page_indices()" in block
     assert "cache_root = ocr_cache_root(self.project.root)" in block

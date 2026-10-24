@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 from PIL import Image, ImageDraw
 
-from picture_capture.formats import pdic_path, read_pdic, read_ppp, write_pdic, write_ppp, read_picdic_index_records
+from picture_capture.io.formats import pdic_path, read_pdic, read_ppp, write_pdic, write_ppp, read_picdic_index_records
 from picture_capture.app import (
     PictureCaptureApp, _candidate_choice_rows, _parse_words_of_pages_text, _fill_page_entries,
     _build_words_page_lookup, _resolve_words_page_token, _parse_merged_pdic_text, _write_pdic_atomic,
@@ -17,30 +17,30 @@ from picture_capture.app import (
     _focused_review_is_single_character, _apply_focused_review_page_updates,
 )
 from picture_capture.models import AppSettings, Entry, PolygonRegion, ProjectState
-from picture_capture.ui_compat import (
+from picture_capture.ui.compat import (
     AUTO_FONT_FAMILY, normalize_content_font_setting,
     recommended_content_font_candidates,
 )
-from picture_capture.page_sections import (
+from picture_capture.persistence.page_sections import (
     PageSection, build_reading_lanes, read_page_sections, write_page_sections,
 )
-from picture_capture.project_storage import ensure_project_storage, page_sections_path_for_image
+from picture_capture.persistence.project_storage import ensure_project_storage, page_sections_path_for_image
 from picture_capture.processing import Geometry, ColumnPath, sort_entries_reading_order, sort_entries_column_y
-from picture_capture.layout_detection import (
+from picture_capture.layout.detection import (
     _detect_persistent_vertical_rule,
     _projection_layout_estimate,
     detect_layout_parameters,
     infer_layout_from_boxes,
 )
-from picture_capture.layout_detection import LayoutEstimate, aggregate_layout_estimates
-from picture_capture.layout_transform import LayoutTransform
-from picture_capture.collation import available_profile_labels, collation_key, parse_custom_order
-from picture_capture.dictionary_profile import (
+from picture_capture.layout.detection import LayoutEstimate, aggregate_layout_estimates
+from picture_capture.geometry.layout_transform import LayoutTransform
+from picture_capture.lexicon.collation import available_profile_labels, collation_key, parse_custom_order
+from picture_capture.profile.dictionary import (
     PROFILE_FORMAT_V2, PROFILE_FORMAT_V3, available_dictionary_profiles, dictionary_profile_labels,
     dictionary_profile_preset, load_dictionary_profile, profile_effective_settings, profile_layout_summary,
     write_project_profile, language_effective_settings,
 )
-from picture_capture.ocr_engines import _lens_payload_records, find_tesseract
+from picture_capture.ocr.engines import _lens_payload_records, find_tesseract
 from picture_capture.paddle_headwords import (
     OCRRecord,
     detect_paddle_headwords,
@@ -62,7 +62,7 @@ from picture_capture.paddle_headwords import (
     _pair_with_lens_candidates,
     _apply_pair_engine_position,
 )
-from picture_capture.visual_marker_templates import trim_visual_marker_crop
+from picture_capture.visual.marker_templates import trim_visual_marker_crop
 from picture_capture.processing import (
     clamp_box,
     derive_geometry, derive_nominal_geometry,
@@ -85,6 +85,55 @@ from picture_capture.processing import (
     CropRecord,
     append_crop_log,
 )
+
+
+REVIEW_WORKSPACE_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/picture_capture/ui/review_workspace_workflow.py"
+).read_text(encoding="utf-8")
+
+FOCUSED_FILTER_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/picture_capture/ui/focused_filter_workflow.py"
+).read_text(encoding="utf-8")
+
+REVIEW_REFERENCE_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/picture_capture/ui/review_reference_workflow.py"
+).read_text(encoding="utf-8")
+
+REVIEW_APPEARANCE_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/picture_capture/ui/review_appearance_workflow.py"
+).read_text(encoding="utf-8")
+
+PAGE_INDEX_SOURCE = (Path(__file__).resolve().parents[1] / "src/picture_capture/ui/page_index_workflow.py").read_text(encoding="utf-8")
+WORD_FILL_STATUS_SOURCE = (Path(__file__).resolve().parents[1] / "src/picture_capture/ui/word_fill_status_workflow.py").read_text(encoding="utf-8")
+
+REVIEW_CROP_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/picture_capture/ui/review_crop_actions.py"
+).read_text(encoding="utf-8")
+REVIEW_ENTRY_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/picture_capture/ui/review_entry_actions.py"
+).read_text(encoding="utf-8")
+REVIEW_PAGE_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/picture_capture/ui/review_page_lifecycle.py"
+).read_text(encoding="utf-8")
+REVIEW_LOOKUP_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/picture_capture/ui/review_lookup_workflow.py"
+).read_text(encoding="utf-8")
+REVIEW_SIMPLIFIED_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/picture_capture/ui/review_simplified_workflow.py"
+).read_text(encoding="utf-8")
+REVIEW_OCR_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/picture_capture/ui/review_ocr_compare_workflow.py"
+).read_text(encoding="utf-8")
 
 
 class FormatTests(unittest.TestCase):
@@ -1384,7 +1433,7 @@ class DictionaryProfileV2Tests(unittest.TestCase):
 
     def test_v210_profile_preview_examples_exist(self) -> None:
         import json
-        from picture_capture.dictionary_profile import profile_library_path
+        from picture_capture.profile.dictionary import profile_library_path
         raw = json.loads(profile_library_path().read_text(encoding="utf-8"))
         self.assertEqual(set(raw["validated_examples"]), {
             "NewApproach", "LDER", "HZYLDZD", "XDHYCD", "TimesCED", "RUIGO",
@@ -1634,7 +1683,7 @@ class DictionaryProfileV2Tests(unittest.TestCase):
         self.assertIsNone(rejected)
 
     def test_profile_v3_direction_and_language_are_derived_components(self) -> None:
-        from picture_capture.dictionary_profile import language_effective_settings
+        from picture_capture.profile.dictionary import language_effective_settings
         vertical = language_effective_settings("jpn", "vertical-rl")
         horizontal = language_effective_settings("jpn", "horizontal-tb")
         self.assertEqual(vertical["tesseract_language"], "jpn_vert")
@@ -1646,7 +1695,7 @@ class DictionaryProfileV2Tests(unittest.TestCase):
 
     def test_v3_profile_file_does_not_override_authoritative_saved_settings(self) -> None:
         import json
-        from picture_capture.project_storage import ensure_project_storage, profile_path, settings_path
+        from picture_capture.persistence.project_storage import ensure_project_storage, profile_path, settings_path
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             Image.new("RGB", (20, 30), "white").save(root / "0001.png")
@@ -1741,10 +1790,10 @@ def test_review_crop_settings_ignores_stale_main_zoom_reference():
 
 def test_load_page_resets_scroll_position_without_resetting_zoom():
     from pathlib import Path
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
+    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui/project_session_workflow.py"
     text = source.read_text(encoding="utf-8")
-    start = text.index("    def load_page(")
-    end = text.index("    def change_page(", start)
+    start = text.index("def load_page(")
+    end = len(text)
     block = text[start:end]
     assert "self.canvas.xview_moveto(0.0)" in block
     assert "self.canvas.yview_moveto(0.0)" in block
@@ -1753,10 +1802,10 @@ def test_load_page_resets_scroll_position_without_resetting_zoom():
 
 def test_v273_main_entry_membership_border_rule_is_wordslist_driven():
     from pathlib import Path
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
+    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "main_entry_actions.py"
     text = source.read_text(encoding="utf-8")
-    start = text.index("    def _style_entry_editor(")
-    end = text.index("    def _paddle_cache_path", start)
+    start = text.index("def _style_entry_editor(")
+    end = text.index("def _fill_main_entry_from_ocr(", start)
     block = text[start:end]
     assert 'border = "#d32f2f"' in block
     assert 'thickness = 2' in block
@@ -1803,28 +1852,28 @@ def test_v274_main_redraw_wires_compact_ocr_selector_next_to_entry():
 
 
 def test_v275_main_ocr_button_has_fixed_compact_label():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
+    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "main_entry_actions.py"
     text = source.read_text(encoding="utf-8")
-    start = text.index("    def _create_main_ocr_menu(")
-    end = text.index("    def _paddle_cache_path", start)
+    start = text.index("def _create_main_ocr_menu(")
+    end = text.index("def update_entry(", start)
     block = text[start:end]
     assert 'text="OCR ▾"' in block
     assert 'text=f"OCR:' not in block
-    fill_start = text.index("    def _fill_main_entry_from_ocr(")
-    fill_end = text.index("    def _create_main_ocr_menu(", fill_start)
+    fill_start = text.index("def _fill_main_entry_from_ocr(")
+    fill_end = text.index("def _create_main_ocr_menu(", fill_start)
     fill_block = text[fill_start:fill_end]
     assert "menu_button.configure(text=" not in fill_block
 
 
 def test_v275_page_switch_saves_current_editing_mode_before_loading_new_page():
     root = Path(__file__).resolve().parents[1]
-    text = (root / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
+    text = (root / "src" / "picture_capture" / "ui/project_session_workflow.py").read_text(encoding="utf-8")
     controller = (
         root / "src" / "picture_capture" / "ui" / "controllers" / "page.py"
     ).read_text(encoding="utf-8")
 
-    load_start = text.index("    def load_page(")
-    load_end = text.index("    def change_page(", load_start)
+    load_start = text.index("def load_page(")
+    load_end = len(text)
     load_block = text[load_start:load_end]
     assert "save_review_before_page_change(self, index" in load_block
     assert "self._save_current_page_by_mode(sync_editors=not review_saved)" in load_block
@@ -1868,7 +1917,7 @@ def test_v280_chinese_bracketed_headwords_are_structural_candidates():
 
 
 def test_wizard_parser_controls_gate_human_selected_structures():
-    from picture_capture.dictionary_profile import load_dictionary_profile
+    from picture_capture.profile.dictionary import load_dictionary_profile
     from picture_capture.models import AppSettings
     from picture_capture.paddle_headwords import parse_headword_text
 
@@ -1898,7 +1947,7 @@ def test_wizard_parser_controls_gate_human_selected_structures():
 
 
 def test_wizard_parser_controls_gate_cjk_bracket_and_marker_structures():
-    from picture_capture.dictionary_profile import load_dictionary_profile
+    from picture_capture.profile.dictionary import load_dictionary_profile
     from picture_capture.models import AppSettings
     from picture_capture.paddle_headwords import parse_headword_text
 
@@ -1983,7 +2032,7 @@ def test_v214_configured_visual_symbol_families_are_role_aware():
 
 
 def test_v214_dictionary_symbol_inventory_is_exact_per_project():
-    from picture_capture.dictionary_profile import load_dictionary_profile
+    from picture_capture.profile.dictionary import load_dictionary_profile
     from picture_capture.models import AppSettings
     from picture_capture.paddle_headwords import parse_headword_text
 
@@ -2007,7 +2056,7 @@ def test_v214_dictionary_symbol_inventory_is_exact_per_project():
 
 
 def test_v214_dictionary_bracket_inventory_limits_openers():
-    from picture_capture.dictionary_profile import load_dictionary_profile
+    from picture_capture.profile.dictionary import load_dictionary_profile
     from picture_capture.models import AppSettings
     from picture_capture.paddle_headwords import parse_headword_text
 
@@ -2027,7 +2076,7 @@ def test_v214_dictionary_bracket_inventory_limits_openers():
 
 
 def test_v214_cnit_validated_profile_has_narrow_symbol_inventory():
-    from picture_capture.dictionary_profile import (
+    from picture_capture.profile.dictionary import (
         dictionary_profile_preset, profile_symbol_inventory_defaults,
     )
 
@@ -2042,7 +2091,7 @@ def test_v214_cnit_validated_profile_has_narrow_symbol_inventory():
 
 
 def test_v214_validated_examples_resolve_as_executable_profiles():
-    from picture_capture.dictionary_profile import dictionary_profile_preset
+    from picture_capture.profile.dictionary import dictionary_profile_preset
 
     shueisha = dictionary_profile_preset("shueisha")
     assert shueisha.family == "cjk_visual"
@@ -2059,7 +2108,7 @@ def test_v214_validated_examples_resolve_as_executable_profiles():
 
 
 def test_v214_shueisha_japanese_bracketed_headwords_accept_kana_reading_prefix():
-    from picture_capture.dictionary_profile import load_dictionary_profile
+    from picture_capture.profile.dictionary import load_dictionary_profile
     from picture_capture.models import AppSettings
     from picture_capture.paddle_headwords import parse_headword_text
 
@@ -2098,7 +2147,7 @@ def test_v214_shueisha_japanese_bracketed_headwords_accept_kana_reading_prefix()
 
 def test_v214_shueisha_bracketed_headword_is_accepted_by_filter():
     from PIL import Image
-    from picture_capture.dictionary_profile import load_dictionary_profile
+    from picture_capture.profile.dictionary import load_dictionary_profile
     from picture_capture.models import AppSettings
     from picture_capture.paddle_headwords import OCRRecord, filter_headword_records
 
@@ -2129,7 +2178,7 @@ def test_v214_shueisha_bracketed_headword_is_accepted_by_filter():
 
 def test_v280_cjk_bracket_body_option_requires_extra_visual_evidence():
     from PIL import Image
-    from picture_capture.dictionary_profile import load_dictionary_profile
+    from picture_capture.profile.dictionary import load_dictionary_profile
     from picture_capture.models import AppSettings
     from picture_capture.paddle_headwords import OCRRecord, filter_headword_records
 
@@ -2279,7 +2328,7 @@ def test_v281_cjk_right_context_rejects_dense_body_like_layout():
 
 
 def test_v281_sparse_right_context_safely_recovers_more_clipped_large_cjk():
-    from picture_capture.dictionary_profile import load_dictionary_profile
+    from picture_capture.profile.dictionary import load_dictionary_profile
     from picture_capture.models import AppSettings
     from picture_capture.paddle_headwords import OCRRecord, _cjk_word_for_visual_run
 
@@ -2307,7 +2356,7 @@ def test_v281_sparse_right_context_safely_recovers_more_clipped_large_cjk():
 
 def test_v281_ocr_single_han_can_use_sparse_right_context_without_projection_run():
     from PIL import Image, ImageDraw
-    from picture_capture.dictionary_profile import load_dictionary_profile
+    from picture_capture.profile.dictionary import load_dictionary_profile
     from picture_capture.models import AppSettings
     from picture_capture.paddle_headwords import OCRRecord, filter_headword_records
 
@@ -2490,7 +2539,7 @@ def test_v214_visual_single_cjk_rescue_uses_profile_for_clipped_pinyin_head():
 
 
 def test_v214_visual_rescue_accepts_clipped_single_han_box_when_large_single_enabled():
-    from picture_capture.dictionary_profile import load_dictionary_profile
+    from picture_capture.profile.dictionary import load_dictionary_profile
     from picture_capture.models import AppSettings
     from picture_capture.paddle_headwords import OCRRecord, _cjk_word_for_visual_run
 
@@ -3428,7 +3477,7 @@ def test_v291_training_export_keeps_images_labels_and_ocr_provenance(tmp_path):
     import json
     import zipfile
     from PIL import Image
-    from picture_capture.formats import write_pdic, write_ppp
+    from picture_capture.io.formats import write_pdic, write_ppp
     from picture_capture.models import AppSettings, Entry, PolygonRegion
     from picture_capture.training_export import (
         copy_project_context, export_training_page, make_training_zip, write_training_manifest,
@@ -3570,9 +3619,10 @@ def test_v292_display_zoom_remains_display_only_and_main_image_is_rgb():
 
     source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
     text = source.read_text(encoding="utf-8")
-    load_start = text.index("    def load_page(")
-    load_end = text.index("    def change_page(", load_start)
-    load_block = text[load_start:load_end]
+    project_session = (source.parent / "ui/project_session_workflow.py").read_text(encoding="utf-8")
+    load_start = project_session.index("def load_page(")
+    load_end = len(project_session)
+    load_block = project_session[load_start:load_end]
     assert 'normalize_page_rgb(opened)' in load_block
     assert 'convert("RGBA")' not in load_block
 
@@ -3582,9 +3632,10 @@ def test_v292_display_zoom_remains_display_only_and_main_image_is_rgb():
     assert 'self.image.resize(size, Image.Resampling.LANCZOS)' in cache_block
     assert 'self.image.convert("RGB")' not in cache_block
 
-    redraw_start = text.index("    def redraw(")
-    redraw_end = text.index("    def _update_view_zoom_label(", redraw_start)
-    redraw_block = text[redraw_start:redraw_end]
+    render_source = (source.parent / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
+    redraw_start = render_source.index("def redraw(")
+    redraw_end = render_source.index("\ndef _draw_page_sections(", redraw_start)
+    redraw_block = render_source[redraw_start:redraw_end]
     assert 'self._get_cached_display_photo(size)' in redraw_block
 
     zoom_start = text.index("    def zoom(")
@@ -3667,12 +3718,13 @@ def test_v293_all_primary_page_loaders_use_alpha_safe_normalization():
 
     package = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
     app_text = (package / "app.py").read_text(encoding="utf-8")
+    project_session = (package / "ui/project_session_workflow.py").read_text(encoding="utf-8")
     training_text = (package / "training_export.py").read_text(encoding="utf-8")
-    layout_text = (package / "layout_detection.py").read_text(encoding="utf-8")
+    layout_text = (package / "layout/detection.py").read_text(encoding="utf-8")
     paddle_text = (package / "paddle_headwords.py").read_text(encoding="utf-8")
 
-    assert "self.image = normalize_page_rgb(opened)" in app_text
-    assert "image = normalize_page_rgb(opened)" in app_text
+    assert "self.image = normalize_page_rgb(opened)" in project_session
+    assert "image = normalize_page_rgb(opened)" in (app_text + project_session)
     assert "image = normalize_page_rgb(opened)" in training_text
     assert "source = normalize_page_rgb(image)" in layout_text
     assert "oriented = normalize_page_rgb(image)" in paddle_text
@@ -3680,10 +3732,10 @@ def test_v293_all_primary_page_loaders_use_alpha_safe_normalization():
 
 
 def test_v294_candidate_checkbox_uses_local_overlay_update_and_deferred_save():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
+    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "review_selection_workflow.py"
     text = source.read_text(encoding="utf-8")
-    start = text.index("    def set_candidate_selected(")
-    end = text.index("    def apply_candidate_choice", start)
+    start = text.index("def set_candidate_selected(")
+    end = text.index("def apply_candidate_choice(", start)
     block = text[start:end]
     assert "self._update_entry_overlays_local(" in block
     assert "self._schedule_deferred_page_save(sync_editors=False)" in block
@@ -3778,10 +3830,12 @@ def test_v294_explicit_save_cancels_debounce_and_writes_latest_live_state(tmp_pa
 
 
 def test_v294_batch_runner_force_flushes_pending_foreground_checkbox_edits_before_start():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
-    start = text.index("    def _start_batch_task(")
-    end = text.index("    def _start_parallel_batch_task(", start)
+    root = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
+    app = (root / "app.py").read_text(encoding="utf-8")
+    text = (root / "ui" / "batch_workflow.py").read_text(encoding="utf-8")
+    assert "return _batch_workflow._start_batch_task(" in app
+    start = text.index("def _start_batch_task(")
+    end = text.index("def _start_parallel_batch_task(", start)
     block = text[start:end]
     assert "self._flush_deferred_page_save()" in block
     assert block.index("self._flush_deferred_page_save()") < block.index("self._batch_active = True")
@@ -3875,9 +3929,9 @@ def test_v295_illustration_crop_bounds_clip_to_header_without_mutating_polygon(t
 
 def test_v295_right_click_is_next_page_outside_polygon_mode():
     source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
-    start = text.index("    def canvas_right_click(")
-    end = text.index("    def canvas_motion", start)
+    text = (source.parent / "ui/canvas_pointer_workflow.py").read_text(encoding="utf-8")
+    start = text.index("def canvas_right_click(")
+    end = len(text)
     block = text[start:end]
     assert "self.change_page(1)" in block
     assert "self.auto_detect_current(clicked_x=x)" not in block
@@ -3916,6 +3970,7 @@ def test_v296_large_words_page_resolution_uses_one_prebuilt_lookup():
         Path(__file__).resolve().parents[1]
         / "src"
         / "picture_capture"
+        / "proofreading"
         / "page_word_mapping.py"
     )
     text = source.read_text(encoding="utf-8")
@@ -3989,10 +4044,12 @@ def test_v298_action_row_exposes_select_then_fill_buttons():
 
 
 def test_v296_batch_queue_polling_yields_between_large_progress_bursts():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
-    start = text.index("    def _poll_batch_queue(self) -> None:")
-    end = text.index("    def _finish_batch_task(", start)
+    root = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
+    app = (root / "app.py").read_text(encoding="utf-8")
+    text = (root / "ui" / "batch_workflow.py").read_text(encoding="utf-8")
+    assert "return _batch_workflow._poll_batch_queue(" in app
+    start = text.index("def _poll_batch_queue(")
+    end = text.index("def _finish_batch_task(", start)
     block = text[start:end]
     assert "batch_poll_should_yield(processed_events, poll_started)" in block
     assert "SATURATED_BATCH_POLL_DELAY_MS if yielded else 80" in block
@@ -4086,10 +4143,10 @@ def test_v2910_manual_line_count_change_marks_status_stale_and_persists(tmp_path
 
 
 def test_v299_load_project_restores_word_fill_status_before_page_list_refresh():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
+    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui/project_session_workflow.py"
     text = source.read_text(encoding="utf-8")
-    start = text.index("    def _load_project(")
-    end = text.index("    def on_page_select(", start)
+    start = text.index("def _load_project(")
+    end = text.index("def on_page_select(", start)
     block = text[start:end]
     assert "self._load_word_fill_status()" in block
     assert block.index("self._load_word_fill_status()") < block.index("self.page_list.insert(")
@@ -4103,7 +4160,7 @@ def test_v2910_page_list_has_persistent_fill_status_column():
     for col,label in (("bookmark","●"),("page","页面"),("section","域"),("lined","线"),("fill_status","填充状态"),("illustrations","图")):
         assert f'self.page_list.heading("{col}", text="{label}", anchor="center")' in text
         assert f'self.page_list.column("{col}",' in text
-    assert "self._word_fill_status_text(index)" in text
+    assert "self._word_fill_status_text(index)" in PAGE_INDEX_SOURCE
     assert 'displaycolumns=("page", "lined", "illustrations")' in workspace
 
 def test_v2910_fill_status_text_reports_match_and_signed_difference(tmp_path):
@@ -4214,9 +4271,7 @@ def test_v2912_fill_status_cell_semantic_colors():
 def test_v2912_fill_status_overlay_targets_third_cell_and_keeps_legacy_warning():
     source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
     text = source.read_text(encoding="utf-8")
-    start = text.index("    def _refresh_lined_cell_overlays(")
-    end = text.index("    def _word_fill_status_path(", start)
-    block = text[start:end]
+    block = PAGE_INDEX_SOURCE.split("def _refresh_lined_cell_overlays(", 1)[1].split("\ndef _page_metadata(", 1)[0]
     assert 'bbox(iid, "fill_status")' in block
     assert 'self.page_list.set(iid, "fill_status")' in block
     assert '_fill_status_cell_style(status_text)' in block
@@ -4250,9 +4305,7 @@ def test_v2913_page_overlay_refresh_is_coalesced():
 def test_v2913_overlay_repaint_only_walks_visible_rows():
     source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
     text = source.read_text(encoding="utf-8")
-    start = text.index("    def _refresh_lined_cell_overlays(")
-    end = text.index("    def _word_fill_status_path(", start)
-    block = text[start:end]
+    block = PAGE_INDEX_SOURCE.split("def _refresh_lined_cell_overlays(", 1)[1].split("\ndef _page_metadata(", 1)[0]
     assert "visible_iids = self._visible_page_list_iids()" in block
     assert "for iid in visible_iids:" in block
     assert "range(len(self.project.images))" not in block
@@ -4442,7 +4495,7 @@ def test_v2101_auto_illustration_detection_writes_ppp_and_preserves_manual(tmp_p
     from PIL import Image, ImageDraw
     from picture_capture.models import AppSettings, PolygonRegion
     from picture_capture.processing import detect_illustrations_to_ppp
-    from picture_capture.formats import write_ppp, read_ppp
+    from picture_capture.io.formats import write_ppp, read_ppp
 
     page = tmp_path / "p001.png"
     image = Image.new("RGB", (1000, 1400), "white")
@@ -4541,7 +4594,7 @@ def test_v2102_reload_wordslist_updates_project_membership_and_persists_relative
     assert project.words == ["uno", "dos"]
     assert app._project_words == {"uno", "dos"}
     assert app.settings.wordslist_path == "lists/chosen.txt"
-    from picture_capture.project_storage import settings_path
+    from picture_capture.persistence.project_storage import settings_path
     reopened = AppSettings.from_json(settings_path(tmp_path))
     assert reopened.wordslist_path == "lists/chosen.txt"
 
@@ -4551,7 +4604,7 @@ def test_v2102_review_ui_uses_wordslist_selector_not_wordsofpages_import():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'text="选择文件"' in review
+    assert 'text="选择文件"' in REVIEW_WORKSPACE_SOURCE
     assert 'text="导入_WordsOfPages.txt"' not in review
     assert "def choose_wordslist_file" in review
     assert "refresh_wordslist_display" in review
@@ -4579,10 +4632,10 @@ def test_v2103_review_wordslist_uses_virtual_window_and_cached_membership():
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
     assert "self.word_window_radius = 250" in review
-    assert 'text="前100"' in review and 'text="后100"' in review
-    assert "step = 100" in review
-    assert "def _show_wordslist_window" in review
-    assert "words = self.parent._project_words if self.parent.project else set()" in review
+    assert 'text="前100"' in REVIEW_WORKSPACE_SOURCE and 'text="后100"' in REVIEW_WORKSPACE_SOURCE
+    assert "step = 100" in REVIEW_REFERENCE_SOURCE
+    assert "def _show_wordslist_window" in REVIEW_REFERENCE_SOURCE
+    assert "words = self.parent._project_words if self.parent.project else set()" in REVIEW_ENTRY_SOURCE
     assert "set(self.parent.project.words if self.parent.project else [])" not in review
 
 
@@ -4662,7 +4715,7 @@ def test_v2110_page_list_heading_context_menu_has_optional_columns_and_permanent
     root = Path(__file__).resolve().parents[1] / "src/picture_capture"
     text = (root / "app.py").read_text(encoding="utf-8")
     workspace = (root / "ui/workspace_tools.py").read_text(encoding="utf-8")
-    block=text.split("    def _page_list_right_click(",1)[1].split("    def _schedule_page_cell_overlay_refresh(",1)[0]
+    block=PAGE_INDEX_SOURCE.split("def _page_list_right_click(",1)[1].split("\ndef _schedule_page_cell_overlay_refresh(",1)[0]
     for label in ("●","页面","区块","画线","插图","填充状态"):
         assert f'label="{label}"' in block
     assert 'menu.add_checkbutton(label="页面", variable=page_var, state="disabled")' in block
@@ -4674,7 +4727,7 @@ def test_v2140_page_list_visible_column_order_places_illustrations_before_fill_s
     root = Path(__file__).resolve().parents[1] / "src/picture_capture"
     text = (root / "app.py").read_text(encoding="utf-8")
     workspace = (root / "ui/workspace_tools.py").read_text(encoding="utf-8")
-    block=text.split("    def _apply_page_list_display_columns(",1)[1].split("    def _page_list_configured(",1)[0]
+    block=PAGE_INDEX_SOURCE.split("def _apply_page_list_display_columns(",1)[1].split("\ndef _page_list_configured(",1)[0]
     assert 'columns = ["bookmark", "page", "lined"]' in block
     assert block.index('columns.append("illustrations")') < block.index('columns.append("section")')
     assert block.index('columns.append("section")') < block.index('columns.append("fill_status")')
@@ -4772,7 +4825,7 @@ def test_page_list_compact_labels_navigation_order_and_consistency_minimum():
         assert symbol in workspace
     assert 'app.change_page(-1)' in compact and 'app.change_page(1)' in compact
     assert 'jump_to_page_spec' in compact
-    layout_actions = (root / "layout_detection_actions.py").read_text(encoding="utf-8")
+    layout_actions = (root / "ui/layout_detection_actions.py").read_text(encoding="utf-8")
     assert '至少需要选择 2 页' in layout_actions
 
 def test_action_and_postproduction_rows_use_equal_width_grid_columns():
@@ -4868,13 +4921,14 @@ def test_bookmark_controls_and_project_switch_protect_project_settings():
     root = Path(__file__).resolve().parents[1] / "src/picture_capture"
     text = (root / "app.py").read_text(encoding="utf-8")
     workspace = (root / "ui/workspace_tools.py").read_text(encoding="utf-8")
+    project_session = (root / "ui/project_session_workflow.py").read_text(encoding="utf-8")
     compact=(root / "ui/simple_page_controls.py").read_text(encoding="utf-8")
     assert '"⨇"' in compact and '"⨈"' in compact
     assert 'app.jump_to_bookmark(-1)' in compact
     assert 'app.jump_to_bookmark(1)' in compact
     assert 'columns = ("bookmark", "page", "section", "lined", "fill_status", "illustrations")' in text
-    assert '"●" if page_stem in self._bookmark_stems() else ""' in text
-    block=text.split("    def _load_project(",1)[1].split("    def on_page_select",1)[0]
+    assert '"●" if page_stem in self._bookmark_stems() else ""' in PAGE_INDEX_SOURCE
+    block=project_session.split("def _load_project(",1)[1].split("def on_page_select",1)[0]
     for rule in ("self.after_cancel(pending_quick_job)","self._quick_trace_ready = False","self._display_geometry_cache = None"):
         assert rule in block
     processing=(root / "processing.py").read_text(encoding="utf-8")
@@ -4887,12 +4941,12 @@ def test_crop_preview_uses_export_filename_and_centered_entry_typography():
     assert entry_crop_piece_filename("0001", piece) == "0001_WW_007(P2).png"
 
     source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
-    start = text.index("    def _draw_crop_plan_preview")
-    end = text.index("    def redraw", start)
+    text = (source.parent / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
+    start = text.index("def _draw_crop_plan_preview")
+    end = text.index("\ndef redraw", start)
     preview = text[start:end]
     assert "crop_preview_font_spec(" in preview
-    helper = (source.parent / "crop_preview_display_settings.py").read_text(encoding="utf-8")
+    helper = (source.parent / "crop" / "preview_display_settings.py").read_text(encoding="utf-8")
     assert "app.settings.crop_preview_font_family" in helper
     assert "app.settings.crop_preview_font_size" in helper
     assert "format_crop_preview_entry_label(piece.word, filename)" in preview
@@ -4950,14 +5004,16 @@ def test_v2111_rectangular_ppp_supports_four_side_drag_geometry():
 def test_v2111_ui_restores_hide_overlay_and_removes_crop_dialog_preview():
     source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
     text = source.read_text(encoding="utf-8")
+    pointer_source = (source.parent / "ui/canvas_pointer_workflow.py").read_text(encoding="utf-8")
+    render_source = (source.parent / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
     display = (Path(__file__).resolve().parents[1] / "src/picture_capture/ui/compact_display_menu.py").read_text(encoding="utf-8")
     assert 'check(line(), "隐藏线框（插图除外）", app.hide_var, app._toggle_hide_overlays)' in display
     crop_class = (Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "dialogs" / "crop_settings.py").read_text(encoding="utf-8")
     assert 'preview_canvas' not in crop_class
     assert '主界面完整预览' not in crop_class
     assert '词条右侧额外留白' in crop_class
-    assert 'create_illustration_delete_control' in text
-    assert 'edge_handles' in text
+    assert 'create_illustration_delete_control' in render_source
+    assert 'edge_handles' in pointer_source or 'edge_handles' in render_source
 
 
 def test_v2113_gui_paths_do_not_use_raw_xy_entry_sort():
@@ -5266,9 +5322,12 @@ def test_v21110_backup_pdic_does_not_touch_page_images():
 def test_v21110_backup_skips_unrelated_full_page_metadata_refresh():
     app_text, _wrapper, body = _phase4r_backup_source_blocks()
     assert "refresh_page_quality=False" in body
-    finish_start = app_text.index("    def _finish_batch_task")
-    finish_end = app_text.index("    def _hide_batch_bar_if_idle", finish_start)
-    finish = app_text[finish_start:finish_end]
+    root = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
+    batch = (root / "ui" / "batch_workflow.py").read_text(encoding="utf-8")
+    assert "return _batch_workflow._finish_batch_task(" in app_text
+    finish_start = batch.index("def _finish_batch_task(")
+    finish_end = batch.index("def _hide_batch_bar_if_idle(", finish_start)
+    finish = batch[finish_start:finish_end]
     assert 'getattr(self, "_batch_refresh_page_quality", True)' in finish
 
 
@@ -5313,7 +5372,7 @@ def test_project_details_language_follows_ocr_language():
 
 
 def test_imported_text_encoding_detection_supports_unicode_and_legacy_chinese(tmp_path):
-    from picture_capture.text_encoding import read_text_detected
+    from picture_capture.text.encoding import read_text_detected
 
     samples = {
         "utf8.txt": ("词条 café", "utf-8"),
@@ -5424,6 +5483,7 @@ def test_auxiliary_overlay_defaults_and_label_style_controls():
     assert settings.show_illustration_labels is False
     assert settings.batch_interval == 3.0
     app_text = (Path(__file__).parents[1] / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
+    render_text = (Path(__file__).parents[1] / "src/picture_capture/ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
     overlay = (Path(__file__).parents[1] / "src/picture_capture/ui/entry_overlay_builder.py").read_text(encoding="utf-8")
     state = (Path(__file__).parents[1] / "src/picture_capture/ui/quick_state.py").read_text(encoding="utf-8")
     display = (Path(__file__).parents[1] / "src/picture_capture/ui/compact_display_menu.py").read_text(encoding="utf-8")
@@ -5435,17 +5495,17 @@ def test_auxiliary_overlay_defaults_and_label_style_controls():
         assert token in state
     assert '"show_illustration_labels"' in state
     assert 'qb["show_illustration_labels"]' in display
-    assert 'show_shapes = bool(self.polygon_var.get() or self.polygon_draw_var.get())' in app_text
-    assert 'show_labels = bool(self.settings.show_illustration_labels)' in app_text
+    assert 'show_shapes = bool(self.polygon_var.get() or self.polygon_draw_var.get())' in render_text
+    assert 'show_labels = bool(self.settings.show_illustration_labels)' in render_text
 
     # All user-facing main-image line widths share one image->display ratio.
     assert scaled_overlay_line_width(2, 1.0) == 2
     assert scaled_overlay_line_width(2, 0.5) == 1
     assert scaled_overlay_line_width(2, 1.5) == 3
-    assert 'scaled_overlay_line_width(self.settings.guide_width, overlay_scale)' in app_text
+    assert 'scaled_overlay_line_width(self.settings.guide_width, overlay_scale)' in render_text
     assert 'scaled_overlay_line_width(self.settings.marker_height, overlay_scale)' in overlay
-    assert 'scaled_overlay_line_width(self.settings.illustration_outline_width, overlay_scale)' in app_text
-    assert 'highlightthickness=max(0, int(self.settings.illustration_label_border_width))' in app_text
+    assert 'scaled_overlay_line_width(self.settings.illustration_outline_width, overlay_scale)' in render_text
+    assert 'highlightthickness=max(0, int(self.settings.illustration_label_border_width))' in render_text
     # Sequence uses a neutral light-gray background; destructive [X] remains separate.
     assert 'index_x, index_y, index_anchor = entry_index_label_layout(' in overlay
     assert 'bg="#e6e6e6"' in overlay
@@ -5501,21 +5561,22 @@ def test_all_configurable_content_font_paths_use_shared_auto_resolver():
         Path(__file__).parents[1] / "src" / "picture_capture" / "app.py"
     ).read_text(encoding="utf-8")
     assert "AUTO_FONT_FAMILY" in app_text
-    assert "resolve_content_font_family(" in app_text
+    assert "resolve_content_font_family(" in REVIEW_APPEARANCE_SOURCE
     overlay = (Path(__file__).parents[1] / "src/picture_capture/ui/entry_overlay_builder.py").read_text(encoding="utf-8")
     assert "self.settings.main_entry_font_family,\n        self.settings.ocr_language" in overlay
-    assert "self.settings.illustration_label_font_family,\n                                self.settings.ocr_language" in app_text
-    assert "self.parent.settings.review_entry_font_family,\n                self.parent.settings.ocr_language" in app_text
+    render_text = (Path(__file__).parents[1] / "src/picture_capture/ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
+    assert "self.settings.illustration_label_font_family,\n                            self.settings.ocr_language" in render_text
+    assert "self.parent.settings.review_entry_font_family,\n            self.parent.settings.ocr_language" in REVIEW_WORKSPACE_SOURCE
     assert '"review_simplified_font_family"' in app_text
     display = (Path(__file__).parents[1] / "src/picture_capture/ui/compact_display_menu.py").read_text(encoding="utf-8")
     assert 'values=families' in display
-    assert "review_families = (AUTO_FONT_FAMILY" in app_text
+    assert "review_families = (AUTO_FONT_FAMILY" in REVIEW_WORKSPACE_SOURCE
 
 
 def test_v21112_picdic_index_has_no_percent_signs(tmp_path):
     pdic = tmp_path / "0001.pdic"
     pdic.write_text("一#10#20#0.85#19.07#0001###\n", encoding="utf-8")
-    from picture_capture.formats import read_picdic_index_records
+    from picture_capture.io.formats import read_picdic_index_records
     assert read_picdic_index_records(pdic) == ["一\t0.85\t19.07\t0001"]
 
 
@@ -5561,10 +5622,10 @@ def test_review_zoom_defaults_to_auto_99_percent_left_pane_fit():
     assert review_auto_fit_zoom(500, 1000) == 1.98
 
     app_text = (Path(__file__).parents[1] / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
-    assert 'text="自动", width=5, command=self.reset_review_zoom' in app_text
+    assert 'text="自动", width=5, command=self.reset_review_zoom' in REVIEW_WORKSPACE_SOURCE
     assert "self.review_zoom_auto = stored_review_zoom <= 0" in app_text
-    assert "widest_crop = max(crop.width for crop in raw_crops)" in app_text
-    assert "widest_crop, auto_image_area_width, 0.99" in app_text
+    assert "widest_crop = max(crop.width for crop in raw_crops)" in REVIEW_WORKSPACE_SOURCE
+    assert "widest_crop, auto_image_area_width, 0.99" in REVIEW_WORKSPACE_SOURCE
     assert "return 0.0 if self.review_zoom_auto else round(self.review_zoom * 100.0, 2)" in app_text
     assert "not self.review_zoom_auto" in app_text
 
@@ -5632,13 +5693,13 @@ def test_v21115_review_window_exposes_persisted_font_controls():
     text = Path(app_module.__file__).read_text(encoding="utf-8")
     body=text.split("class ReviewWindow",1)[1].split("class PictureCaptureApp",1)[0]
     for name in ("review_font_family_var","review_font_size_var","review_entry_font_family = family","review_entry_font_size = size","self.parent.save_settings()"):
-        assert name in body
+        assert name in body or name in REVIEW_WORKSPACE_SOURCE or name in REVIEW_APPEARANCE_SOURCE
     # The compact review toolbar uses the abbreviated labels 粗 / 斜,
     # while keeping the same persistent settings bindings.
-    assert 'text="粗", variable=self.review_font_bold_var' in body
-    assert 'text="斜", variable=self.review_font_italic_var' in body
-    assert 'settings.review_entry_font_bold = bold' in body
-    assert 'settings.review_entry_font_italic = italic' in body
+    assert 'text="粗", variable=self.review_font_bold_var' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="斜", variable=self.review_font_italic_var' in REVIEW_WORKSPACE_SOURCE
+    assert 'settings.review_entry_font_bold = bold' in REVIEW_APPEARANCE_SOURCE
+    assert 'settings.review_entry_font_italic = italic' in REVIEW_APPEARANCE_SOURCE
 
 def test_v21115_review_font_apply_does_not_change_review_zoom():
     from pathlib import Path
@@ -5674,10 +5735,10 @@ def test_v21116_review_ui_exposes_editable_digit_map_and_grouped_vowels():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'right, "digit", "数字替换映射"' in review
-    assert 'text="启用", variable=self.replace_digits' in review
-    assert 'right, "accent", "变音字符"' in review
-    assert '"<Button-3>", lambda _event, c=char: self.copy_char(c)' in review
+    assert 'right, "digit", "数字替换映射"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="启用", variable=self.replace_digits' in REVIEW_WORKSPACE_SOURCE
+    assert 'right, "accent", "变音字符"' in REVIEW_WORKSPACE_SOURCE
+    assert '"<Button-3>", lambda _event, c=char: self.copy_char(c)' in REVIEW_WORKSPACE_SOURCE
     assert 'DIGIT_KEYS = "1234567890"' in review
     assert '("´", ("á", "é", "í", "ó", "ú"))' in review
     assert '("`", ("à", "è", "ì", "ò", "ù"))' in review
@@ -5685,7 +5746,7 @@ def test_v21116_review_ui_exposes_editable_digit_map_and_grouped_vowels():
     assert '("¨", ("ä", "ë", "ï", "ö", "ü"))' in review
     assert '("¯", ("ā", "ē", "ī", "ō", "ū"))' in review
     assert "self.digit_map_vars" in review
-    assert "settings.review_digit_map = values[:10]" in review
+    assert "settings.review_digit_map = values[:10]" in REVIEW_ENTRY_SOURCE
 
 
 def test_v21116_digit_replacement_uses_editable_map_not_fixed_constant():
@@ -5694,9 +5755,7 @@ def test_v21116_digit_replacement_uses_editable_map_not_fixed_constant():
     import picture_capture.app as app_module
 
     text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
-    start = text.index("    def on_key", text.index("class ReviewWindow"))
-    end = text.index("    def _save_digit_map", start)
-    body = text[start:end]
+    body = REVIEW_ENTRY_SOURCE.split("def on_key(", 1)[1].split("\ndef _set_editor_membership_color(", 1)[0]
     assert "self.digit_map_vars[self.DIGIT_KEYS.index(char)].get()" in body
     assert "DIGIT_MAP" not in body
 
@@ -5710,25 +5769,25 @@ def test_v21117_review_layout_matches_compact_workflow():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'self._review_flat_button(row1, "保存", self.save, role="primary")' in review
-    assert 'textvariable=self.autosave_label_var' in review
-    assert 'text="校对模式："' in review
-    assert 'right, "digit", "数字替换映射"' in review
-    assert 'right, "accent", "变音字符"' in review
-    assert 'text="排序规则"' in review
+    assert 'self._review_flat_button(row1, "保存", self.save, role="primary")' in REVIEW_WORKSPACE_SOURCE
+    assert 'textvariable=self.autosave_label_var' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="校对模式："' in REVIEW_WORKSPACE_SOURCE
+    assert 'right, "digit", "数字替换映射"' in REVIEW_WORKSPACE_SOURCE
+    assert 'right, "accent", "变音字符"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="排序规则"' in REVIEW_WORKSPACE_SOURCE
     assert 'text="词条排序规则"' not in review
     assert 'text="词条排序检查："' not in review
-    assert 'text="当前页"' in review and 'text="所有页"' in review
-    assert 'text="上\\n一\\n页"' in review and 'text="下\\n一\\n页"' in review
-    assert 'text="词条切图显示大小："' in review
-    assert 'right, "ocr", "OCR结果"' in review
-    assert 'right, "reference", "参考词表"' in review
-    assert 'text="选择文件"' in review
-    assert 'text="从所选词开始填充至本页结束"' in review
-    assert 'self.word_list.bind("<ButtonRelease-1>", self.use_selected_word)' in review
-    assert 'right, "digit", "数字替换映射"' in review
-    assert 'text="启用", variable=self.replace_digits' in review
-    assert 'right, "accent", "变音字符"' in review
+    assert 'text="当前页"' in REVIEW_WORKSPACE_SOURCE and 'text="所有页"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="上\\n一\\n页"' in REVIEW_WORKSPACE_SOURCE and 'text="下\\n一\\n页"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="词条切图显示大小："' in REVIEW_WORKSPACE_SOURCE
+    assert 'right, "ocr", "OCR结果"' in REVIEW_WORKSPACE_SOURCE
+    assert 'right, "reference", "参考词表"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="选择文件"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="从所选词开始填充至本页结束"' in REVIEW_WORKSPACE_SOURCE
+    assert 'self.word_list.bind("<ButtonRelease-1>", self.use_selected_word)' in REVIEW_WORKSPACE_SOURCE
+    assert 'right, "digit", "数字替换映射"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="启用", variable=self.replace_digits' in REVIEW_WORKSPACE_SOURCE
+    assert 'right, "accent", "变音字符"' in REVIEW_WORKSPACE_SOURCE
 
 
 def test_review_toolbar_controls_are_grouped_by_function():
@@ -5740,9 +5799,7 @@ def test_review_toolbar_controls_are_grouped_by_function():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    build_start = review.index("    def _build(self) -> None:")
-    build_end = review.index("    def _toggle_review_panel(", build_start)
-    build = review[build_start:build_end]
+    build = REVIEW_WORKSPACE_SOURCE.split("def _build(", 1)[1].split("\ndef _request_render_rows(", 1)[0]
 
     row1_start = build.index('row1 = ttk.Frame(controls')
     row1_end = build.index('ttk.Separator(controls, orient="horizontal")', row1_start)
@@ -5800,7 +5857,7 @@ def test_review_right_sections_use_requested_default_expansion_states():
         ("network", "词条联网核验结果"),
         ("reference", "参考词表"),
     ):
-        assert f'right, "{key}", "{title}"' in review
+        assert f'right, "{key}", "{title}"' in REVIEW_WORKSPACE_SOURCE
     assert 'def _toggle_review_right_section(self, key: str) -> None:' in review
     assert 'title_var.set(("▾ " if expanded else "▸ ") + title)' in review
     assert "body.pack_forget()" in review
@@ -5824,9 +5881,7 @@ def test_review_modern_styles_are_scoped_and_preserve_dense_workflow():
     assert '"PCR.Section.TLabelframe"' not in styles
     assert '"PCR.Compact.TButton"' in styles
 
-    build_start = review.index("    def _build(self) -> None:")
-    build_end = review.index("    def _toggle_review_panel(", build_start)
-    build = review[build_start:build_end]
+    build = REVIEW_WORKSPACE_SOURCE.split("def _build(", 1)[1].split("\ndef _request_render_rows(", 1)[0]
     assert 'panes.add(left, weight=0)' in build
     assert 'panes.add(right, weight=1)' in build
     assert 'self.review_panes = panes' in build
@@ -5841,9 +5896,7 @@ def test_review_modern_styles_are_scoped_and_preserve_dense_workflow():
     assert 'relief="sunken"' not in build
     assert 'relief="groove"' not in build
 
-    render_start = review.index("    def render_rows(")
-    render_end = review.index("    def _candidate_for_entry(", render_start)
-    render = review[render_start:render_end]
+    render = REVIEW_WORKSPACE_SOURCE.split("def render_rows(", 1)[1]
     assert "self._review_membership_colors(entry.word in words)" in render
     assert 'relief="flat"' in render
     assert 'highlightthickness=1' in render
@@ -5867,15 +5920,13 @@ def test_review_screenshot_polish_prevents_right_pane_clipping():
     assert 'ttk.Separator(frame, orient="horizontal")' in section
     assert "body.pack_forget()" in section
 
-    build_start = review.index("    def _build(self) -> None:")
-    build_end = review.index("    def _toggle_review_panel(", build_start)
-    build = review[build_start:build_end]
+    build = REVIEW_WORKSPACE_SOURCE.split("def _build(", 1)[1].split("\ndef _request_render_rows(", 1)[0]
     assert "def add_review_height_control(" in build
     assert '"普通词条行切图高："' in build
     assert '"大字头切图高："' in build
     height_controls = build[
-        build.index("        def add_review_height_control("):
-        build.index("        zoom_row = ttk.Frame(")
+        build.index("    def add_review_height_control("):
+        build.index("    zoom_row = ttk.Frame(")
     ]
     assert 'text="px"' in height_controls
     assert 'text="%"' in height_controls
@@ -5892,8 +5943,8 @@ def test_review_screenshot_polish_prevents_right_pane_clipping():
     assert 'ref_actions, text="从所选词开始填充至本页结束"' in build
     assert build.index('text="定位："') < build.index('ref_actions, text="从所选词开始填充至本页结束"')
 
-    network_start = build.index("        network_actions = ttk.Frame(")
-    network_end = build.index("        self.network_status_label", network_start)
+    network_start = build.index("    network_actions = ttk.Frame(")
+    network_end = build.index("    self.network_status_label", network_start)
     network = build[network_start:network_end]
     assert "width=15" not in network
     assert "width=14" not in network
@@ -5910,7 +5961,8 @@ def test_v21117_review_title_contains_page_and_progress():
     start = text.index("    def _update_title", text.index("class ReviewWindow"))
     end = text.index("    def _close_review", start)
     body = text[start:end]
-    assert '词条校对 — {page} — 当前: {current} 剩余: {remaining} 合计: {total}' in body
+    assert "return _review_workspace._update_title(self, _review_workspace_deps())" in body
+    assert '词条校对 — {page} — 当前: {current} 剩余: {remaining} 合计: {total}' in REVIEW_WORKSPACE_SOURCE
 
 
 def test_v21117_reference_position_prefers_neighbor_anchors_over_current_word():
@@ -5962,8 +6014,8 @@ def test_v21117_review_autosave_reuses_main_autosave_variable_and_tick():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'variable=self.parent.autosave_var' in review
-    assert 'self.parent.toggle_autosave()' in review
+    assert 'variable=self.parent.autosave_var' in REVIEW_WORKSPACE_SOURCE
+    assert 'self.parent.toggle_autosave()' in REVIEW_WORKSPACE_SOURCE
     tick_start = text.index("    def autosave_tick", text.index("class PictureCaptureApp"))
     tick_end = text.index("    def open_settings", tick_start)
     tick = text[tick_start:tick_end]
@@ -5979,9 +6031,9 @@ def test_v21118_review_page_nav_buttons_use_darker_gray():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'review_nav_bg = "#d7d7d7"' in review
-    assert 'review_nav_active_bg = "#c8c8c8"' in review
-    assert 'bg=review_nav_bg, activebackground=review_nav_active_bg' in review
+    assert 'review_nav_bg = "#d7d7d7"' in REVIEW_WORKSPACE_SOURCE
+    assert 'review_nav_active_bg = "#c8c8c8"' in REVIEW_WORKSPACE_SOURCE
+    assert 'bg=review_nav_bg, activebackground=review_nav_active_bg' in REVIEW_WORKSPACE_SOURCE
 
 
 def test_v21118_review_page_change_resets_crop_text_scroll_to_top():
@@ -5990,12 +6042,10 @@ def test_v21118_review_page_change_resets_crop_text_scroll_to_top():
     import picture_capture.app as app_module
 
     text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
-    start = text.index("    def _reset_rows_scroll_top", text.index("class ReviewWindow"))
-    end = text.index("class PictureCaptureApp", start)
-    body = text[start:end]
+    body = REVIEW_PAGE_SOURCE.split("def _reset_rows_scroll_top(", 1)[1]
     assert "self.canvas.yview_moveto(0.0)" in body
     assert "self.after_idle(reset_after_layout)" in body
-    change_start = body.index("    def change_page")
+    change_start = body.index("def change_page(")
     change = body[change_start:]
     # The central main-window load_page path now owns page-switch refresh for
     # review and main-window navigation alike, avoiding a second redraw.
@@ -6044,11 +6094,11 @@ def test_v21119_review_ui_exposes_text_left_padding_and_live_ocr_similarity():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'text="文本左边距："' in review
-    assert 'textvariable=self.review_left_padding_var' in review
-    assert 'self._refresh_ocr_similarity_colors()' in review
-    assert 'bg=bg, activebackground=bg' in review
-    assert 'editor.pack_configure(padx=(padding, 0))' in review
+    assert 'text="文本左边距："' in REVIEW_WORKSPACE_SOURCE
+    assert 'textvariable=self.review_left_padding_var' in REVIEW_WORKSPACE_SOURCE
+    assert 'self._refresh_ocr_similarity_colors()' in REVIEW_ENTRY_SOURCE
+    assert 'bg=bg, activebackground=bg' in REVIEW_OCR_SOURCE
+    assert 'editor.pack_configure(padx=(padding, 0))' in REVIEW_APPEARANCE_SOURCE
 
 
 def test_review_single_character_text_uses_configured_height_regardless_of_classification():
@@ -6111,12 +6161,12 @@ def test_sidebar_scroll_review_height_controls_and_normal_process_worker_are_wir
     assert "self.sidebar_canvas = tk.Canvas(" in text
     assert 'orient="vertical", command=self.sidebar_canvas.yview' in text
     assert "def _sidebar_mousewheel(" in text
-    assert "height=max(viewport_height, requested_height)" in text
+    assert "height=max(viewport_height, requested_height)" in PAGE_INDEX_SOURCE
     review_start = text.index("class ReviewWindow")
     review_end = text.index("class PictureCaptureApp", review_start)
     review = text[review_start:review_end]
-    assert '"行间空："' in review
-    assert '"普通词条行切图高："' in review
+    assert '"行间空："' in REVIEW_WORKSPACE_SOURCE
+    assert '"普通词条行切图高："' in REVIEW_WORKSPACE_SOURCE
     assert "self.review_regular_crop_height_var" in review
     detect_start = text.index("    def _detect_pages(")
     detect_end = text.index("    def clear_entries", detect_start)
@@ -6174,16 +6224,16 @@ def test_v21121_review_ui_exposes_selectable_ocr_compare_after_check_and_arrow_n
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    check_pos = review.index('text="排序检查"')
-    compare_pos = review.index('text="与OCR比较："')
+    check_pos = REVIEW_WORKSPACE_SOURCE.index('text="排序检查"')
+    compare_pos = REVIEW_WORKSPACE_SOURCE.index('text="与OCR比较："')
     assert check_pos < compare_pos
     assert '"融合结果": "fusion"' in review
     assert '"PaddleOCR": "paddle"' in review
     assert '"Tesseract": "tesseract"' in review
     assert '"LENS": "lens"' in review
-    assert 'editor.bind("<Up>"' in review
-    assert 'editor.bind("<Down>"' in review
-    assert 'self._scroll_editor_into_view(index)' in review
+    assert 'editor.bind("<Up>"' in FOCUSED_FILTER_SOURCE
+    assert 'editor.bind("<Down>"' in FOCUSED_FILTER_SOURCE
+    assert 'self._scroll_editor_into_view(index)' in REVIEW_ENTRY_SOURCE
 
 
 def test_v21121_review_ocr_compare_marks_only_real_mismatch_and_is_neutral_when_source_missing():
@@ -6248,10 +6298,10 @@ def test_v21122_review_ui_exposes_vertical_safety_padding_and_applies_ipady():
     review = text[start:end]
     assert 'self.review_vertical_padding_var = tk.StringVar(' in review
     assert 'self._review_vertical_padding_apply_job: str | None = None' in review
-    assert 'text="上下边距："' in review
-    assert 'textvariable=self.review_vertical_padding_var' in review
-    assert 'ipady=max(0, int(self.parent.settings.review_entry_vertical_padding))' in review
-    assert 'editor.pack_configure(ipady=padding)' in review
+    assert 'text="上下边距："' in REVIEW_WORKSPACE_SOURCE
+    assert 'textvariable=self.review_vertical_padding_var' in REVIEW_WORKSPACE_SOURCE
+    assert 'ipady=max(0, int(self.parent.settings.review_entry_vertical_padding))' in FOCUSED_FILTER_SOURCE
+    assert 'editor.pack_configure(ipady=padding)' in REVIEW_APPEARANCE_SOURCE
 
 
 def test_review_height_controls_use_percent_of_source_image_height():
@@ -6298,28 +6348,28 @@ def test_v21122_hotfix2_review_ui_exposes_shared_and_single_height_plus_main_ocr
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert '"普通字/行高："' in review
-    assert '"大字头切图高："' in review
-    assert '"普通字/行高：", self.review_line_height_var, self.review_line_height_px_var' in review
-    assert '"行间空：",' in review
-    assert 'self.review_row_padding_var,' in review
-    assert 'self.review_row_padding_px_var,' in review
-    assert '"普通词条行切图高：",' in review
-    assert 'self.review_regular_crop_height_var,' in review
-    assert 'self.review_regular_crop_height_px_var,' in review
-    assert '"大字头切图高：",' in review
-    assert 'self.review_single_cjk_line_height_var,' in review
-    assert 'self.review_single_cjk_line_height_px_var,' in review
-    height_controls = review[
-        review.index("        def add_review_height_control("):
-        review.index("        zoom_row = ttk.Frame(")
+    assert '"普通字/行高："' in REVIEW_WORKSPACE_SOURCE
+    assert '"大字头切图高："' in REVIEW_WORKSPACE_SOURCE
+    assert '"普通字/行高：", self.review_line_height_var, self.review_line_height_px_var' in REVIEW_WORKSPACE_SOURCE
+    assert '"行间空：",' in REVIEW_WORKSPACE_SOURCE
+    assert 'self.review_row_padding_var,' in REVIEW_APPEARANCE_SOURCE
+    assert 'self.review_row_padding_px_var,' in REVIEW_APPEARANCE_SOURCE
+    assert '"普通词条行切图高：",' in REVIEW_WORKSPACE_SOURCE
+    assert 'self.review_regular_crop_height_var,' in REVIEW_APPEARANCE_SOURCE
+    assert 'self.review_regular_crop_height_px_var,' in REVIEW_APPEARANCE_SOURCE
+    assert '"大字头切图高：",' in REVIEW_WORKSPACE_SOURCE
+    assert 'self.review_single_cjk_line_height_var,' in REVIEW_APPEARANCE_SOURCE
+    assert 'self.review_single_cjk_line_height_px_var,' in REVIEW_APPEARANCE_SOURCE
+    height_controls = REVIEW_WORKSPACE_SOURCE[
+        REVIEW_WORKSPACE_SOURCE.index("    def add_review_height_control("):
+        REVIEW_WORKSPACE_SOURCE.index("    zoom_row = ttk.Frame(")
     ]
     assert 'text="px"' in height_controls
     assert 'text="%"' in height_controls
     assert "_review_height_pixels_from_percent_var" in review
     assert "_review_height_pixels_from_pixel_var" in review
     assert "_sync_review_height_vars" in review
-    assert "self._sync_review_height_vars()" in review
+    assert "self._sync_review_height_vars()" in REVIEW_APPEARANCE_SOURCE
     assert 'self._schedule_review_line_height_apply("pixel")' in review
     assert 'self._schedule_review_row_padding_apply("pixel")' in review
     assert 'self._schedule_review_regular_crop_height_apply("pixel")' in review
@@ -6328,8 +6378,8 @@ def test_v21122_hotfix2_review_ui_exposes_shared_and_single_height_plus_main_ocr
     assert 'text="显示 OCR 底色"' not in review
     assert 'self.settings.review_main_show_ocr_choices = False' in text
     assert 'self.settings.review_main_show_ocr_background = False' in text
-    assert 'self.parent.settings.character_height = line_height' in review
-    assert 'self.parent.settings.review_single_cjk_line_height = line_height' in review
+    assert 'self.parent.settings.character_height = line_height' in REVIEW_APPEARANCE_SOURCE
+    assert 'self.parent.settings.review_single_cjk_line_height = line_height' in REVIEW_APPEARANCE_SOURCE
 
 
 def test_v21122_hotfix2_main_canvas_ocr_aids_follow_their_switches():
@@ -6351,12 +6401,12 @@ def test_main_ocr_visibility_controls_apply_immediately_and_candidate_boxes_are_
     import inspect
     import picture_capture.app as app_module
 
-    text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
+    text = (Path(inspect.getsourcefile(app_module)).parent / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
     display = (Path(__file__).parents[1] / "src/picture_capture/ui/compact_display_menu.py").read_text(encoding="utf-8")
     assert 'app._apply_overlay_visibility_toggle(setting, qb[setting])' in display
     assert '"paddle_show_candidate_checkboxes"' in display
-    start = text.index("        show_candidates = (")
-    end = text.index("        show_shapes =", start)
+    start = text.index("    show_candidates = (")
+    end = text.index("    show_shapes =", start)
     candidate_block = text[start:end]
     assert "if show_candidates:" in candidate_block
     assert 'self.settings.detection_method == "paddleocr"' not in candidate_block
@@ -6408,9 +6458,9 @@ def test_v21122_hotfix3_compare_uses_selected_scope_and_page_aware_wordslist():
     import inspect
     import picture_capture.app as app_module
 
-    text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
-    start = text.index("    def compare_old_new_selected_scope(")
-    end = text.index("\n    def open_review", start)
+    text = (Path(inspect.getsourcefile(app_module)).parent / "ui" / "lexicon_compare_workflow.py").read_text(encoding="utf-8")
+    start = text.index("def compare_old_new_selected_scope(")
+    end = len(text)
     block = text[start:end]
     assert "indices = self.selected_page_indices()" in block
     assert "_parse_words_of_pages_text" in block
@@ -6429,12 +6479,12 @@ def test_v21122_hotfix5_review_rows_expose_x_delete_and_grave_shortcut():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'text="[X]"' in review
-    assert 'command=lambda i=index: self.delete_review_entry(i)' in review
-    assert 'editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))' in review
+    assert 'text="[X]"' in REVIEW_WORKSPACE_SOURCE
+    assert 'command=lambda i=index: self.delete_review_entry(i)' in REVIEW_WORKSPACE_SOURCE
+    assert 'editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))' in REVIEW_WORKSPACE_SOURCE
     assert "def delete_review_entry(self, index: int) -> str:" in review
-    assert "self.parent.save_pdic(silent=True, sync_editors=False)" in review
-    assert "self.parent.redraw()" in review
+    assert "self.parent.save_pdic(silent=True, sync_editors=False)" in REVIEW_ENTRY_SOURCE
+    assert "self.parent.redraw()" in REVIEW_ENTRY_SOURCE
 
 
 def test_v21122_hotfix5_review_delete_commits_text_removes_shared_entry_and_deselects_candidate():
@@ -6497,9 +6547,9 @@ def test_v21122_hotfix5_review_delete_commits_text_removes_shared_entry_and_dese
 
 
 def test_v212_new_project_centralizes_program_data_under_picturecapture(tmp_path):
-    from picture_capture.formats import pdic_path, write_pdic, write_ppp
+    from picture_capture.io.formats import pdic_path, write_pdic, write_ppp
     from picture_capture.models import Entry, PolygonRegion, ProjectState
-    from picture_capture.project_storage import (
+    from picture_capture.persistence.project_storage import (
         is_managed_project, ppp_write_path_for_image, qt_root, settings_path, storage_root,
     )
 
@@ -6534,7 +6584,7 @@ def test_v212_new_project_centralizes_program_data_under_picturecapture(tmp_path
 
 def test_v212_legacy_project_open_remains_non_destructive_until_migration(tmp_path):
     from picture_capture.models import AppSettings, ProjectState
-    from picture_capture.project_storage import is_managed_project
+    from picture_capture.persistence.project_storage import is_managed_project
 
     Image.new("RGB", (80, 80), "white").save(tmp_path / "0001.png")
     AppSettings(columns=3).to_json(tmp_path / "picture_capture_settings.json")
@@ -6548,9 +6598,9 @@ def test_v212_legacy_project_open_remains_non_destructive_until_migration(tmp_pa
 
 
 def test_v212_migration_moves_program_owned_files_and_preserves_user_files(tmp_path):
-    from picture_capture.formats import pdic_path, read_pdic
+    from picture_capture.io.formats import pdic_path, read_pdic
     from picture_capture.models import AppSettings, ProjectState
-    from picture_capture.project_storage import (
+    from picture_capture.persistence.project_storage import (
         is_managed_project, migrate_legacy_project, ocr_cache_root, profile_path,
         qt_root, replace_rules_path, settings_path, storage_root,
     )
@@ -6659,7 +6709,7 @@ def test_v2122_external_sorted_wordslist_does_not_assume_one_to_one_offsets(monk
 
 
 def test_v2122_free_network_lookup_sources_parse_exact_hits(monkeypatch):
-    import picture_capture.network_lookup as lookup
+    import picture_capture.lexicon.network_lookup as lookup
 
     def fake_read_json(url, timeout):
         if "moedict.tw" in url:
@@ -6681,7 +6731,7 @@ def test_v2122_review_ui_has_free_network_check_and_locator_mode():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert "词条联网核验结果" in review
+    assert "词条联网核验结果" in REVIEW_WORKSPACE_SOURCE
     assert 'right, "network", "网络词汇核验（免费，无需 Token）"' not in review
     assert "外部索引（拼音/字母）" in review
     assert "同源连续词表" in review
@@ -6708,17 +6758,17 @@ def test_v2123_review_ui_renames_sort_controls_and_adds_simplified_controls_afte
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'text="排序规则"' in review
+    assert 'text="排序规则"' in REVIEW_WORKSPACE_SOURCE
     assert 'text="词条排序规则"' not in review
     assert 'text="词条排序检查："' not in review
-    assert 'text="排序检查"' in review
-    compare_pos = review.index('text="与OCR比较："')
-    simplify_pos = review.index('text="简体化词条"')
-    regenerate_pos = review.index('text="重新简体化"')
+    assert 'text="排序检查"' in REVIEW_WORKSPACE_SOURCE
+    compare_pos = REVIEW_WORKSPACE_SOURCE.index('text="与OCR比较："')
+    simplify_pos = REVIEW_WORKSPACE_SOURCE.index('text="简体化词条"')
+    regenerate_pos = REVIEW_WORKSPACE_SOURCE.index('text="重新简体化"')
     assert compare_pos < simplify_pos < regenerate_pos
-    assert 'variable=self.review_show_simplified_var' in review
-    assert 'command=self._toggle_review_simplified' in review
-    assert 'command=self.regenerate_simplified_current_page' in review
+    assert 'variable=self.review_show_simplified_var' in REVIEW_WORKSPACE_SOURCE
+    assert 'command=self._toggle_review_simplified' in REVIEW_WORKSPACE_SOURCE
+    assert 'command=self.regenerate_simplified_current_page' in REVIEW_WORKSPACE_SOURCE
 
 
 def test_v2123_review_simplified_rows_use_equal_columns_and_expand_original_when_hidden():
@@ -6727,18 +6777,16 @@ def test_v2123_review_simplified_rows_use_equal_columns_and_expand_original_when
     import picture_capture.app as app_module
 
     text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
-    start = text.index("    def render_rows", text.index("class ReviewWindow"))
-    end = text.index("    def _candidate_for_entry", start)
-    body = text[start:end]
-    assert 'simplified_var = tk.StringVar(' in body
+    body = REVIEW_WORKSPACE_SOURCE.split("def render_rows(", 1)[1]
+    assert 'simplified_var = tk.StringVar(' in REVIEW_WORKSPACE_SOURCE
     assert 'columnconfigure(1, weight=1, uniform=f"review_pair_{index}")' in body
     assert 'columnconfigure(2, weight=1, uniform=f"review_pair_{index}")' in body
-    assert 'simplified_editor.grid_remove()' in body
-    assert 'editor_frame.grid(row=index * 2 + 1, column=0, sticky="ew"' in body
+    assert 'simplified_editor.grid_remove()' in REVIEW_WORKSPACE_SOURCE
+    assert 'editor_frame.grid(row=index * 2 + 1, column=0, sticky="ew"' in REVIEW_WORKSPACE_SOURCE
 
 
 def test_v2123_simplified_display_uses_check_mark_when_unchanged(monkeypatch):
-    import picture_capture.chinese_simplify as mod
+    import picture_capture.lexicon.chinese_simplify as mod
 
     class FakeConverter:
         def convert(self, text):
@@ -6751,7 +6799,7 @@ def test_v2123_simplified_display_uses_check_mark_when_unchanged(monkeypatch):
 
 
 def test_v2124_simplified_sidecar_roundtrip(tmp_path):
-    from picture_capture.simplified_review import read_records, write_records
+    from picture_capture.proofreading.simplified_review import read_records, write_records
 
     path = tmp_path / "0001.json"
     records = {
@@ -6766,7 +6814,7 @@ def test_v2124_simplified_sidecar_roundtrip(tmp_path):
 
 
 def test_v2124_managed_storage_has_simplified_sidecar_root(tmp_path):
-    from picture_capture.project_storage import ensure_project_storage, simplified_review_path_for_image
+    from picture_capture.persistence.project_storage import ensure_project_storage, simplified_review_path_for_image
 
     page = tmp_path / "0001.png"
     page.write_bytes(b"x")
@@ -6785,11 +6833,11 @@ def test_v2124_review_simplified_is_editable_saved_and_has_network_button():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'state="readonly"' not in review[review.index('simplified_editor = tk.Entry'):review.index('simplified_editor.grid', review.index('simplified_editor = tk.Entry'))]
-    assert 'text="网查"' in review
-    assert 'command=lambda i=index: self.lookup_simplified_online(i)' in review
+    assert 'state="readonly"' not in REVIEW_WORKSPACE_SOURCE[REVIEW_WORKSPACE_SOURCE.index('simplified_editor = tk.Entry'):REVIEW_WORKSPACE_SOURCE.index('simplified_editor.grid', REVIEW_WORKSPACE_SOURCE.index('simplified_editor = tk.Entry'))]
+    assert 'text="网查"' in REVIEW_WORKSPACE_SOURCE
+    assert 'command=lambda i=index: self.lookup_simplified_online(i)' in REVIEW_WORKSPACE_SOURCE
     assert 'def _persist_simplified_page' in review
-    assert 'write_simplified_records(' in review
+    assert 'write_simplified_records(' in REVIEW_SIMPLIFIED_SOURCE
     assert 'def on_simplified_key' in review
 
 
@@ -6818,10 +6866,9 @@ def test_v2125_main_delete_path_removes_aligned_simplified_record():
     import inspect
     import picture_capture.app as app_module
 
-    text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
-    start = text.index("    def _delete_aligned_simplified_entry")
-    end = text.index("    def auto_detect_current", start)
-    body = text[start:end]
+    text = (Path(inspect.getsourcefile(app_module)).parent / "ui" / "main_entry_actions.py").read_text(encoding="utf-8")
+    start = text.index("def _delete_aligned_simplified_entry")
+    body = text[start:]
     assert "simplified_entry_key(entry.x, entry.y)" in body
     assert "read_simplified_records(path)" in body
     assert "write_simplified_records(path, stem, records)" in body
@@ -6835,9 +6882,7 @@ def test_v2125_automatic_simplified_value_is_materialized_for_persistence():
     import picture_capture.app as app_module
 
     text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
-    start = text.index("    def render_rows(self, preloaded_crops")
-    end = text.index("    def _candidate_for_entry", start)
-    body = text[start:end]
+    body = REVIEW_WORKSPACE_SOURCE.split("def render_rows(", 1)[1]
     assert "materialized_record = {" in body
     assert '"text": "" if simplified_actual is None else str(simplified_actual)' in body
     assert "if saved_simplified is None:" in body
@@ -6847,8 +6892,8 @@ def test_v2125_automatic_simplified_value_is_materialized_for_persistence():
 def test_v2125_delete_aligned_simplified_entry_functionally_removes_sidecar(tmp_path):
     from types import SimpleNamespace
     from picture_capture.app import PictureCaptureApp
-    from picture_capture.project_storage import simplified_review_path_for_image
-    from picture_capture.simplified_review import read_records, write_records
+    from picture_capture.persistence.project_storage import simplified_review_path_for_image
+    from picture_capture.proofreading.simplified_review import read_records, write_records
 
     page = tmp_path / "0001.png"
     page.write_bytes(b"x")
@@ -6883,7 +6928,7 @@ def test_v2130_uses_official_opencc_dependency_only_under_uv():
 def test_v2126_opencc_converter_uses_official_t2s_json(monkeypatch):
     import sys
     from types import SimpleNamespace
-    import picture_capture.chinese_simplify as mod
+    import picture_capture.lexicon.chinese_simplify as mod
 
     seen = []
 
@@ -6941,7 +6986,7 @@ def test_environment_center_reports_opencc_and_actionable_components():
     from pathlib import Path
     import inspect
     import picture_capture.app as app_module
-    import picture_capture.environment_center as center_module
+    import picture_capture.ui.environment_center as center_module
 
     app_text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
     center_text = Path(inspect.getsourcefile(center_module)).read_text(encoding="utf-8")
@@ -6957,7 +7002,7 @@ def test_environment_center_reports_opencc_and_actionable_components():
 
 def test_v2128_cc_cedict_local_install_and_lookup(tmp_path, monkeypatch):
     import zipfile
-    import picture_capture.cc_cedict as cedict
+    import picture_capture.lexicon.cc_cedict as cedict
 
     monkeypatch.setattr(cedict, "user_data_root", lambda: tmp_path / "local" / "PictureCapture")
     monkeypatch.setattr(cedict, "legacy_user_data_roots", lambda: ())
@@ -6990,21 +7035,21 @@ def test_review_network_status_uses_single_line_result_block():
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
     assert 'value="网络词汇核验：等待选择词条"' in review
-    assert '"✓ 有词典收录：" + "、".join(found_names)' in review
-    assert '"○ 各可用词典均未检出精确词条（不代表该词不存在）"' in review
-    assert '"⚠ 部分词典未安装或网络来源暂不可用；可继续网络搜索。"' in review
-    assert '"⚠ 网络词汇核验暂时失败；可点“网络搜索”手工确认。"' in review
+    assert '"✓ 有词典收录：" + "、".join(found_names)' in REVIEW_LOOKUP_SOURCE
+    assert '"○ 各可用词典均未检出精确词条（不代表该词不存在）"' in REVIEW_LOOKUP_SOURCE
+    assert '"⚠ 部分词典未安装或网络来源暂不可用；可继续网络搜索。"' in REVIEW_LOOKUP_SOURCE
+    assert '"⚠ 网络词汇核验暂时失败；可点“网络搜索”手工确认。"' in REVIEW_LOOKUP_SOURCE
 
-    label_start = review.index("        self.network_status_label = tk.Label(")
-    label_end = review.index("        self._refresh_cc_cedict_button_idle()", label_start)
-    network_label = review[label_start:label_end]
+    label_start = REVIEW_WORKSPACE_SOURCE.index("    self.network_status_label = tk.Label(")
+    label_end = REVIEW_WORKSPACE_SOURCE.index("    self._refresh_cc_cedict_button_idle()", label_start)
+    network_label = REVIEW_WORKSPACE_SOURCE[label_start:label_end]
     assert "height=2" not in network_label
     assert "wraplength=" not in network_label
 
     assert "self.wordslist_label_var" not in review
-    assert 'self.word_window_var = tk.StringVar(value="wordslist.txt | 0-0 / 0")' in review
-    assert 'f"{path.name} | {start + 1}-{end} / {len(words)}"' in review
-    assert 'text="前100"' in review and 'text="后100"' in review
+    assert 'self.word_window_var = tk.StringVar(value="wordslist.txt | 0-0 / 0")' in REVIEW_WORKSPACE_SOURCE
+    assert 'f"{path.name} | {start + 1}-{end} / {len(words)}"' in REVIEW_REFERENCE_SOURCE
+    assert 'text="前100"' in REVIEW_WORKSPACE_SOURCE and 'text="后100"' in REVIEW_WORKSPACE_SOURCE
     assert "词表（" not in review
     assert "| 显示 " not in review
 
@@ -7018,10 +7063,10 @@ def test_v2140_reference_list_shows_smaller_line_numbers_before_words():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert "self.word_list = tk.Text(" in review
-    assert '"wordslist_number", font=(number_family, 10)' in review
-    assert 'f"{global_index + 1:>{digits}}", ("wordslist_number",)' in review
-    assert 'f"  {words[global_index]}", ("wordslist_word",)' in review
+    assert "self.word_list = tk.Text(" in REVIEW_WORKSPACE_SOURCE
+    assert '"wordslist_number", font=(number_family, 10)' in REVIEW_WORKSPACE_SOURCE
+    assert 'f"{global_index + 1:>{digits}}", ("wordslist_number",)' in REVIEW_WORKSPACE_SOURCE
+    assert 'f"  {words[global_index]}", ("wordslist_word",)' in REVIEW_WORKSPACE_SOURCE
     assert "def _word_list_local_index_from_event" in review
     assert "self.word_selected_local_index" in review
 
@@ -7035,18 +7080,18 @@ def test_v2128_review_network_toolbar_has_compact_source_badges():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'text="自动检查"' in review
-    assert 'text="立即"' in review
+    assert 'text="自动检查"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="立即"' in REVIEW_WORKSPACE_SOURCE
     assert 'value="CC-CEDICT(?)"' in review
     assert 'value="萌(?)"' in review
     assert 'value="Wiki(?)"' in review
-    assert 'text="网络搜索"' in review
-    assert "network_actions_more = ttk.Frame(network_box" in review
-    assert "network_actions_more, textvariable=self.moedict_lookup_var" in review
-    assert "network_actions_more, textvariable=self.wiktionary_lookup_var" in review
-    assert 'network_actions_more, text="网络搜索"' in review
+    assert 'text="网络搜索"' in REVIEW_WORKSPACE_SOURCE
+    assert "network_actions_more = ttk.Frame(network_box" in REVIEW_WORKSPACE_SOURCE
+    assert "network_actions_more, textvariable=self.moedict_lookup_var" in REVIEW_WORKSPACE_SOURCE
+    assert "network_actions_more, textvariable=self.wiktionary_lookup_var" in REVIEW_WORKSPACE_SOURCE
+    assert 'network_actions_more, text="网络搜索"' in REVIEW_WORKSPACE_SOURCE
     assert "def manage_cc_cedict" in review
-    assert "install_cc_cedict_from_file(source)" in review
+    assert "install_cc_cedict_from_file(source)" in REVIEW_LOOKUP_SOURCE
 
 
 def test_v2129_review_window_has_independent_simplified_font_controls():
@@ -7057,14 +7102,14 @@ def test_v2129_review_window_has_independent_simplified_font_controls():
     text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
     start = text.index("class ReviewWindow")
     body = text[start:text.index("class ", start + 20) if "class " in text[start + 20:] else len(text)]
-    assert 'text="词条字体："' in body
-    assert 'text="简体字体："' in body
+    assert 'text="词条字体："' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="简体字体："' in REVIEW_WORKSPACE_SOURCE
     assert 'self.review_simplified_font_family_var' in body
     assert 'self.review_simplified_font_size_var' in body
     assert 'self.review_simplified_font_bold_var' in body
     assert 'self.review_simplified_font_italic_var' in body
-    assert 'settings.review_simplified_font_family = family' in body
-    assert 'settings.review_simplified_font_size = size' in body
+    assert 'settings.review_simplified_font_family = family' in REVIEW_APPEARANCE_SOURCE
+    assert 'settings.review_simplified_font_size = size' in REVIEW_APPEARANCE_SOURCE
 
 
 def test_v2129_existing_project_inherits_headword_font_for_simplified(tmp_path):
@@ -7117,14 +7162,14 @@ def test_v2129_ocr_results_are_compact_single_row():
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert 'right, "ocr", "OCR结果"' in review
-    assert 'slots = (("P", "paddle"), ("T", "tesseract"), ("L", "lens"), ("融", "fusion"))' in review
-    assert 'grid(row=0, column=slot_index' in review
+    assert 'right, "ocr", "OCR结果"' in REVIEW_WORKSPACE_SOURCE
+    assert 'slots = (("P", "paddle"), ("T", "tesseract"), ("L", "lens"), ("融", "fusion"))' in REVIEW_OCR_SOURCE
+    assert 'grid(row=0, column=slot_index' in REVIEW_OCR_SOURCE
     assert 'text="当前OCR结果"' not in review
 
 
 def test_v21210_cc_cedict_exposes_traditional_to_simplified_candidates(tmp_path, monkeypatch):
-    import picture_capture.cc_cedict as cedict
+    import picture_capture.lexicon.cc_cedict as cedict
 
     monkeypatch.setattr(cedict, "user_data_root", lambda: tmp_path / "local" / "PictureCapture")
     monkeypatch.setattr(cedict, "legacy_user_data_roots", lambda: ())
@@ -7167,11 +7212,11 @@ def test_v21210_review_toolbar_has_cc_simplified_comparison():
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
     assert 'value="CC简(?)"' in review
-    assert 'textvariable=self.cc_simplified_compare_var' in review
-    assert 'command=self.show_cc_simplified_comparison' in review
+    assert 'textvariable=self.cc_simplified_compare_var' in REVIEW_WORKSPACE_SOURCE
+    assert 'command=self.show_cc_simplified_comparison' in REVIEW_WORKSPACE_SOURCE
     assert 'def _cc_simplified_comparison_details' in review
-    assert 'cc_cedict_simplified_candidates(original)' in review
-    assert 'opencc_value = simplify_text(original)' in review
+    assert 'cc_cedict_simplified_candidates(original)' in REVIEW_LOOKUP_SOURCE
+    assert 'opencc_value = simplify_text(original)' in REVIEW_LOOKUP_SOURCE
 
 
 def test_v21210_cc_simplified_comparison_detects_match_and_mismatch(monkeypatch):
@@ -7222,9 +7267,9 @@ def test_v21211_saved_automatic_simplified_record_is_not_regenerated_on_reopen_s
     import inspect
     import picture_capture.app as app_module
 
-    text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
-    start = text.index("            saved_simplified = simplified_records.get(simplified_key)")
-    end = text.index("            simplified_var = tk.StringVar(", start)
+    text = REVIEW_WORKSPACE_SOURCE
+    start = text.index("        saved_simplified = simplified_records.get(simplified_key)")
+    end = text.index("        simplified_var = tk.StringVar(", start)
     body = text[start:end]
     assert "auto_refresh = saved_simplified is None" in body
     assert "if saved_simplified is not None:" in body
@@ -7364,8 +7409,8 @@ def test_v2140_review_left_pane_fits_complete_toolbar_and_right_gets_remaining_w
     start = text.index("class ReviewWindow")
     end = text.index("class PictureCaptureApp", start)
     review = text[start:end]
-    assert "self.review_panes = panes" in review
-    assert "self.review_control_row = row1" in review
+    assert "self.review_panes = panes" in REVIEW_WORKSPACE_SOURCE
+    assert "self.review_control_row = row1" in REVIEW_WORKSPACE_SOURCE
     assert "self.after_idle(self._initialize_review_layout_and_rows)" in review
     assert "def _initialize_review_layout_and_rows" in review
     assert "self._fit_review_left_pane_to_toolbar()" in review
@@ -7374,8 +7419,8 @@ def test_v2140_review_left_pane_fits_complete_toolbar_and_right_gets_remaining_w
     fit = review[fit_start:fit_end]
     assert "row.winfo_reqwidth()" in fit
     assert "panes.sashpos(0, min(required, available))" in fit
-    assert "panes.add(left, weight=0)" in review
-    assert "panes.add(right, weight=1)" in review
+    assert "panes.add(left, weight=0)" in REVIEW_WORKSPACE_SOURCE
+    assert "panes.add(right, weight=1)" in REVIEW_WORKSPACE_SOURCE
 
 
 def test_v21212_layout_behavior_fresh_defaults_are_both_off():
@@ -7413,7 +7458,8 @@ def test_v21212_review_highlight_uses_rgba_alpha_not_stipple():
     import inspect
     import picture_capture.app as app_module
 
-    body = inspect.getsource(app_module.PictureCaptureApp._draw_review_entry_highlight)
+    from picture_capture.ui import main_canvas_render_workflow as canvas_render
+    body = inspect.getsource(canvas_render._draw_review_entry_highlight)
     assert 'Image.new(' in body
     assert '"RGBA"' in body
     assert '(255, 238, 128, 92)' in body
@@ -7425,7 +7471,8 @@ def test_review_highlight_uses_the_same_geometry_as_review_crop():
     import inspect
     import picture_capture.app as app_module
 
-    body = inspect.getsource(app_module.PictureCaptureApp._draw_review_entry_highlight)
+    from picture_capture.ui import main_canvas_render_workflow as canvas_render
+    body = inspect.getsource(canvas_render._draw_review_entry_highlight)
     assert "review_settings = _review_crop_settings(" in body
     assert "left, top, right, bottom = _review_line_box(" in body
     assert "line_box(entry, geometry, self.image, self.settings)" not in body
@@ -7492,9 +7539,9 @@ def test_windows_ocr_installer_uses_thin_batch_and_locked_uv_profiles():
         "ocr-gpu-cu118", "ocr-gpu-cu126", "ocr-gpu-cu129",
     }
 
-    runtime_source = Path("src/picture_capture/windows_gpu.py").read_text(encoding="utf-8")
+    runtime_source = Path("src/picture_capture/runtime/windows_gpu.py").read_text(encoding="utf-8")
     paddle_source = Path("src/picture_capture/paddle_headwords.py").read_text(encoding="utf-8")
-    layout_source = Path("src/picture_capture/layout_detection.py").read_text(encoding="utf-8")
+    layout_source = Path("src/picture_capture/layout/detection.py").read_text(encoding="utf-8")
     verify_source = Path("scripts/verify_ocr_environment.py").read_text(encoding="utf-8")
     assert "add_dll_directory" in runtime_source
     assert 'glob("*/bin")' in runtime_source
@@ -7641,7 +7688,7 @@ def test_transformed_ocr_band_uses_original_source_orientation_and_box_adapter()
 
 
 def test_internal_layout_transform_round_trips_source_points():
-    from picture_capture.layout_transform import LayoutTransform
+    from picture_capture.geometry.layout_transform import LayoutTransform
 
     source_size = (1234, 1642)
     points = [(0, 0), (1, 1), (617, 821), (1233, 1641), (77, 1500)]
@@ -7655,7 +7702,7 @@ def test_internal_layout_transform_round_trips_source_points():
 
 def test_profile_percent_resolves_directly_to_source_y_pixels():
     from picture_capture.models import AppSettings
-    from picture_capture.profile_semantics import effective_page_settings
+    from picture_capture.profile.semantics import effective_page_settings
     from picture_capture.processing import derive_nominal_geometry
 
     settings = AppSettings(
@@ -7710,10 +7757,10 @@ def test_crop_plan_uses_same_source_y_profile_boundaries_as_main_geometry():
 def test_training_export_uses_source_coordinates_only(tmp_path):
     import json
     from PIL import Image
-    from picture_capture.formats import write_pdic, write_ppp
+    from picture_capture.io.formats import write_pdic, write_ppp
     from picture_capture.models import AppSettings, Entry, PolygonRegion
     from picture_capture.training_export import export_training_page
-    from picture_capture.coordinate_space import SOURCE_COORDINATE_SPACE
+    from picture_capture.geometry.coordinate_space import SOURCE_COORDINATE_SPACE
 
     root = tmp_path / "dict"
     root.mkdir()
@@ -7803,7 +7850,7 @@ def test_crop_log_declares_source_image_coordinate_space(tmp_path):
 
 def test_old_crop_coordinate_formats_are_ignored():
     from picture_capture.app import _normalize_crop_settings_payload
-    from picture_capture.coordinate_space import SOURCE_COORDINATE_SPACE
+    from picture_capture.geometry.coordinate_space import SOURCE_COORDINATE_SPACE
     from picture_capture.models import AppSettings
 
     settings = AppSettings(start_y=100, bottom_y=1800, crop_to_bottom_y=True)
@@ -7875,7 +7922,7 @@ def test_page_sections_override_general_crop_bounds():
 
 
 def test_page_crop_plan_declares_source_coordinate_space():
-    from picture_capture.coordinate_space import SOURCE_COORDINATE_SPACE
+    from picture_capture.geometry.coordinate_space import SOURCE_COORDINATE_SPACE
     from picture_capture.processing import PageCropPlan, page_crop_plan_dict
 
     payload = page_crop_plan_dict(PageCropPlan([], [], True))
@@ -7887,7 +7934,7 @@ def test_page_crop_plan_declares_source_coordinate_space():
 
 def test_page_sections_sidecar_roundtrip_uses_managed_storage(tmp_path):
     import json
-    from picture_capture.coordinate_space import SOURCE_COORDINATE_SPACE
+    from picture_capture.geometry.coordinate_space import SOURCE_COORDINATE_SPACE
 
     root = tmp_path / "dictionary"
     root.mkdir()
@@ -8038,7 +8085,7 @@ def test_alphabetical_warning_uses_section_major_reading_order():
 
 def test_main_auxiliary_section_controls_section_overlay_and_ocr_display_order():
     root = Path(__file__).resolve().parents[1] / "src/picture_capture"
-    text = (root / "app.py").read_text(encoding="utf-8")
+    text = (root / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
     workspace = (root / "ui/workspace_tools.py").read_text(encoding="utf-8")
     aux=(root / "ui/compact_display_menu.py").read_text(encoding="utf-8")
     assert '"显示标尺"' in aux
@@ -8072,7 +8119,7 @@ def test_page_list_context_menu_matches_visible_column_order():
     root = Path(__file__).resolve().parents[1] / "src/picture_capture"
     text = (root / "app.py").read_text(encoding="utf-8")
     workspace = (root / "ui/workspace_tools.py").read_text(encoding="utf-8")
-    block=text.split("    def _page_list_right_click(",1)[1].split("    def _schedule_page_cell_overlay_refresh(",1)[0]
+    block=PAGE_INDEX_SOURCE.split("def _page_list_right_click(",1)[1].split("\ndef _schedule_page_cell_overlay_refresh(",1)[0]
     order=['label="●"','label="页面"','label="区块"','label="画线"','label="插图"','label="填充状态"']
     offsets=[block.index(item) for item in order]
     assert offsets==sorted(offsets)
@@ -8084,7 +8131,7 @@ def test_page_list_fills_width_adaptively_and_fill_status_is_opt_in_by_default()
     text = (root / "app.py").read_text(encoding="utf-8")
     workspace = (root / "ui/workspace_tools.py").read_text(encoding="utf-8")
     models=(root / "models.py").read_text(encoding="utf-8")
-    block=text.split("    def _fit_page_list_columns(",1)[1].split("    def _hide_page_list_section_heading_hint(",1)[0]
+    block=PAGE_INDEX_SOURCE.split("def _fit_page_list_columns(",1)[1].split("\ndef _hide_page_list_section_heading_hint(",1)[0]
     assert 'self.page_list.bind("<Configure>", self._page_list_configured)' in text
     assert 'self.page_list.winfo_width()' in block
     assert 'header_font.measure(label)' in block
@@ -8110,20 +8157,21 @@ def test_ocr_strategy_order_and_defaults_are_single_engine_first():
 def test_page_section_editor_is_exposed_in_page_list_and_gap_clicks_are_guarded():
     root = Path(__file__).resolve().parents[1] / "src/picture_capture"
     text = (root / "app.py").read_text(encoding="utf-8")
+    pointer_source = (root / "ui/canvas_pointer_workflow.py").read_text(encoding="utf-8")
     workspace = (root / "ui/workspace_tools.py").read_text(encoding="utf-8")
     canvas=(root / "ui/controllers/canvas.py").read_text(encoding="utf-8")
     assert 'self.page_list.heading("section", text="域", anchor="center")' in text
     assert 'self.page_list.bind("<Double-1>", self._page_list_section_double_click, add="+")' in text
-    assert "minvalue=0, maxvalue=10" in text
+    assert "minvalue=0, maxvalue=10" in PAGE_INDEX_SOURCE
     assert "def _drag_page_section_boundary_to" in text
-    assert "该位置位于 SECTION 间空白区，不添加词条。" in text
+    assert "该位置位于 SECTION 间空白区，不添加词条。" in pointer_source
     assert "page_sections=list(self.page_sections)" in text
-    assert 'self.canvas.configure(cursor="hand2" if self._section_editing else "")' in text
+    assert 'self.canvas.configure(cursor="hand2" if self._section_editing else "")' in pointer_source
     assert 'if app.image is None or app._section_editing:' in canvas
     assert 'app.canvas.delete("cursor-guide")' in canvas
-    assert 'text="双击进入Section编辑模式"' in text
+    assert 'text="双击进入Section编辑模式"' in PAGE_INDEX_SOURCE
     assert "def canvas_left_double_click" in text
-    assert "self._finish_section_editing()" in text
+    assert "self._finish_section_editing()" in PAGE_INDEX_SOURCE
 
 def test_focused_review_filter_helpers_parse_ranges_tokens_and_single_characters():
     assert _focused_review_character_tokens("傅, 裹，傅,鳥") == ("傅", "裹", "鳥")
@@ -8180,7 +8228,7 @@ def test_visual_marker_crop_trims_white_margin_to_dominant_ink():
 def test_review_filter_and_main_overlay_ui_contracts_are_exposed():
     root = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
     source = root / "app.py"
-    helper_source = root / "review_text_helpers.py"
+    helper_source = root / "proofreading" / "text_helpers.py"
     text = source.read_text(encoding="utf-8")
     helper_text = helper_source.read_text(encoding="utf-8")
     overlay = (root / "ui" / "entry_overlay_builder.py").read_text(encoding="utf-8")
@@ -8194,39 +8242,40 @@ def test_review_filter_and_main_overlay_ui_contracts_are_exposed():
     assert "正文结束Y(原图)" not in text
     assert '"横线与文字安全距离px"' in compact_ocr
 
-    assert 'text="校对模式："' in text
-    assert 'self.focused_panel_title = tk.StringVar(value="▸ 重点筛选校对")' in text
+    assert 'text="校对模式："' in REVIEW_WORKSPACE_SOURCE
+    assert 'self.focused_panel_title = tk.StringVar(value="▸ 重点筛选校对")' in REVIEW_WORKSPACE_SOURCE
     assert 'self.focused_panel_expanded = tk.BooleanVar(value=False)' in text
-    assert 'text="OCR不匹配"' in text
-    assert 'text="含特定字符"' in text
-    assert 'text="排除单字符"' in text
-    assert 'text="排除参考词表"' in text
-    assert 'text="单批显示数量："' in text
+    assert 'text="OCR不匹配"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="含特定字符"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="排除单字符"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="排除参考词表"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="单批显示数量："' in REVIEW_WORKSPACE_SOURCE
     assert "filter_batch_top" not in text and "filter_batch_bottom" not in text
-    assert 'text=("上\\n一\\n批" if active else "上\\n一\\n页")' in text
-    assert 'text=("下\\n一\\n批" if active else "下\\n一\\n页")' in text
-    assert "self.change_filter_batch(delta)" in text
-    assert 'right, "digit", "数字替换映射"' in text
-    assert 'text="启用", variable=self.replace_digits' in text
-    assert 'right, "accent", "变音字符"' in text
+    assert 'text=("上\\n一\\n批" if active else "上\\n一\\n页")' in REVIEW_WORKSPACE_SOURCE
+    assert 'text=("下\\n一\\n批" if active else "下\\n一\\n页")' in REVIEW_WORKSPACE_SOURCE
+    assert "self.change_filter_batch(delta)" in REVIEW_PAGE_SOURCE
+    assert 'right, "digit", "数字替换映射"' in REVIEW_WORKSPACE_SOURCE
+    assert 'text="启用", variable=self.replace_digits' in REVIEW_WORKSPACE_SOURCE
+    assert 'right, "accent", "变音字符"' in REVIEW_WORKSPACE_SOURCE
     assert 'key: tk.BooleanVar(value=(key == "reference"))' in text
-    assert 'accent_button.bind(' in text and '"<Button-3>"' in text
+    assert 'accent_button.bind(' in REVIEW_WORKSPACE_SOURCE and '"<Button-3>"' in REVIEW_WORKSPACE_SOURCE
     assert "def copy_char(self, char: str)" in text
     assert "def _candidate_word_for_ocr_source(" in helper_text
     assert 'self.focused_page_range_var = parent.page_range_spec_var' in text
-    assert 'indices = self.parent._parse_page_spec(' in text
-    assert 'ocr_compare_key = self.OCR_COMPARE_LABEL_TO_KEY.get(' in text
-    assert '"ocr_words": ocr_words' in text
-    assert 'reasons.append(f"OCR不匹配（OCR结果：{ocr_word}）")' in text
-    assert 'f"序号 {int(target.get(\'sequence_number\', index + 1))} | 原因：{reason}"' in text
-    assert 'text="填充OCR结果"' in text
+    assert 'indices = self.parent._parse_page_spec(' in FOCUSED_FILTER_SOURCE
+    assert 'ocr_compare_key = self.OCR_COMPARE_LABEL_TO_KEY.get(' in FOCUSED_FILTER_SOURCE
+    assert '"ocr_words": ocr_words' in FOCUSED_FILTER_SOURCE
+    assert 'reasons.append(f"OCR不匹配（OCR结果：{ocr_word}）")' in FOCUSED_FILTER_SOURCE
+    assert 'f"序号 {int(target.get(\'sequence_number\', index + 1))} | 原因：{reason}"' in FOCUSED_FILTER_SOURCE
+    assert 'text="填充OCR结果"' in FOCUSED_FILTER_SOURCE
     assert "def _fill_filter_ocr_result(self, index: int) -> None:" in text
-    assert '"""Fast filter pass using only PDIC and OCR JSON, never page pixels."""' in text
-    assert 'focused-filter-scan-rest-' in text
-    assert 'display_meta: list[tuple[int, int]] = []' in text
+    assert '"""Fast filter pass using only PDIC and OCR JSON, never page pixels."""' in FOCUSED_FILTER_SOURCE
+    assert 'focused-filter-scan-rest-' in FOCUSED_FILTER_SOURCE
+    assert 'display_meta: list[tuple[int, int]] = []' in FOCUSED_FILTER_SOURCE
     assert 'bg="#e6e6e6"' in overlay
     assert 'fg="#000000"' in overlay
-    assert "def _entry_sequence_text(index: int, total: int) -> str:" in text
+    entry_source = (root / "ui/main_entry_actions.py").read_text(encoding="utf-8")
+    assert "def _entry_sequence_text(deps: MainEntryActionsDeps, index: int, total: int) -> str:" in entry_source
     shared_button = (root / "ui" / "overlay_delete_button.py").read_text(encoding="utf-8")
     assert 'text="[X]"' in shared_button
     assert 'bg=("#9d042f" if kind == "entry" else "#f5b83d")' in shared_button

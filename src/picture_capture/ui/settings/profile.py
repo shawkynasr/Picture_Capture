@@ -4,8 +4,8 @@ from typing import Any
 import tkinter as tk
 from tkinter import ttk
 
-from ...collation import available_profile_labels
-from ...dictionary_profile import (
+from ...lexicon.collation import available_profile_labels
+from ...profile.dictionary import (
     DEFAULT_PROFILE_ID,
     available_dictionary_profiles,
     dictionary_profile_preset,
@@ -14,7 +14,7 @@ from ...dictionary_profile import (
     profile_effective_settings,
     profile_layout_summary,
 )
-from ...project_storage import profile_path as project_profile_path
+from ...persistence.project_storage import profile_path as project_profile_path
 
 
 def build_profile_tab(dialog: Any, tab: ttk.Frame) -> None:

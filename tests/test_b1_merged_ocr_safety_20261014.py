@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from picture_capture.formats import read_pdic, write_pdic
+from picture_capture.io.formats import read_pdic, write_pdic
 from picture_capture.models import AppSettings, Entry
-from picture_capture.ocr_pdic_preservation import preserve_prior_pdic
-from picture_capture.ocr_lazy_secondary import can_skip_tesseract_diagnostic_column
+from picture_capture.ocr.pdic_preservation import preserve_prior_pdic
+from picture_capture.ocr.lazy_secondary import can_skip_tesseract_diagnostic_column
 from picture_capture.ui.settings import schema
 
 
@@ -58,7 +58,8 @@ def test_optional_ocr_switches_remain_documented_in_settings():
         "ocr_lazy_tesseract_diagnostics",
     } <= named
     assert all("默认关闭" in schema.CHECK_HELP[key] for key in named if key in EXPERIMENTS)
-    assert "separator_y_ink_safe_gap" in schema.CHECK_HELP
+    assert "separator_y_ink_safe_gap" not in schema.CHECK_HELP
+    assert "白缝墨迹安全检查" in schema.CHECK_HELP["paddle_refine_separator_y"]
 
 
 def test_prewrite_pdic_snapshot_preserves_manual_bytes_and_deduplicates(tmp_path):

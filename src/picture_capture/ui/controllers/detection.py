@@ -15,12 +15,12 @@ from typing import Any
 
 from PIL import Image
 
-from ...formats import pdic_path, read_pdic, write_pdic
+from ...io.formats import pdic_path, read_pdic, write_pdic
 from ...image_utils import normalize_page_rgb
-from ...layout_mask_source_guard import missing_saved_illustrations, detection_mask_source_path
-from ...ordinary_quick_settings import _apply_quick_settings_for_ordinary
-from ...ocr_action_guard import guard_ocr_action_selection
-from ...page_sections import read_page_sections
+from ...layout.mask_source_guard import missing_saved_illustrations, detection_mask_source_path
+from ...ordinary.quick_settings import _apply_quick_settings_for_ordinary
+from ...ocr.action_guard import guard_ocr_action_selection
+from ...persistence.page_sections import read_page_sections
 from ...paddle_headwords import HEADWORD_FILTER_RULES_FILENAME
 from ...processing import (
     column_index,
@@ -33,8 +33,8 @@ from ...processing import (
     ocr_existing_entry_words_from_markers,
     sort_entries_reading_order,
 )
-from ...profile_semantics import effective_page_settings, page_template_analysis_image
-from ...project_storage import (
+from ...profile.semantics import effective_page_settings, page_template_analysis_image
+from ...persistence.project_storage import (
     headword_filter_rules_path,
     ocr_cache_root,
     profile_path as project_profile_path,

@@ -1,33 +1,30 @@
 from __future__ import annotations
 
-from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 import json
 import shutil
-import uuid
-import zipfile
 
 from PIL import Image, ImageOps
 
-from .formats import pdic_path, read_pdic, read_ppp
+from .io.formats import pdic_path, read_pdic, read_ppp
 from .image_utils import normalize_page_rgb
 from .models import AppSettings
-from .coordinate_space import SOURCE_COORDINATE_SPACE, coordinate_contract
+from .geometry.coordinate_space import SOURCE_COORDINATE_SPACE, coordinate_contract
 from .processing import column_index, derive_geometry
-from .profile_semantics import (
+from .profile.semantics import (
     effective_page_settings,
     excluded_source_side,
     excluded_source_side_percent,
     page_template_analysis_image,
 )
-from .project_storage import (
-    headword_filter_rules_path, ocr_cache_root, ppp_read_path_for_image,
-    profile_path, replace_rules_path, settings_path,
+from .persistence.project_storage import ocr_cache_root, ppp_read_path_for_image
+
+
+from .training.manifest_v2 import (
+    TRAINING_EXPORT_FORMAT, copy_project_context, write_training_manifest,
 )
-
-
-TRAINING_EXPORT_FORMAT = "picture-capture-training-v2"
+from .training.zip_publish import TrainingExportCancelled, make_training_zip
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -46,55 +43,9 @@ def _copy_if_exists(source: Path, target: Path) -> str | None:
     return target.as_posix()
 
 
-def _candidate_ground_truth_link(
-    candidate: dict[str, Any],
-    ground_truth: list[dict[str, Any]],
-    geometry,
-    line_height: int,
-) -> dict[str, Any]:
-    """Link one OCR candidate to the nearest saved line.
-
-    Reading-order comparison may use a temporary transformed axis internally,
-    but training annotations expose only original-image X/Y coordinates.
-    """
-    try:
-        column = int(candidate.get("column", -1))
-        source_x = int(candidate.get("source_x"))
-        source_y = int(candidate.get("source_y", candidate.get("refined_source_y")))
-        _axis_u, candidate_axis_v = geometry.source_to_canonical(source_x, source_y)
-    except Exception:
-        return {
-            "ground_truth_selected": False,
-            "nearest_ground_truth_source": None,
-            "ground_truth_source_y_delta": None,
-        }
-
-    same_col = [
-        row for row in ground_truth
-        if int(row.get("column", -2)) == column
-    ]
-    if not same_col:
-        return {
-            "ground_truth_selected": False,
-            "nearest_ground_truth_source": None,
-            "ground_truth_source_y_delta": None,
-        }
-
-    def axis_v(row: dict[str, Any]) -> int:
-        _u, v = geometry.source_to_canonical(int(row["x"]), int(row["y"]))
-        return int(v)
-
-    nearest = min(same_col, key=lambda row: abs(axis_v(row) - int(candidate_axis_v)))
-    axis_delta = abs(axis_v(nearest) - int(candidate_axis_v))
-    tolerance = max(4, round(max(1, line_height) * 0.60))
-    return {
-        "ground_truth_selected": bool(axis_delta <= tolerance),
-        "nearest_ground_truth_source": [int(nearest["x"]), int(nearest["y"])],
-        "nearest_ground_truth_source_x": int(nearest["x"]),
-        "nearest_ground_truth_source_y": int(nearest["y"]),
-        "ground_truth_source_x_delta": abs(int(nearest["x"]) - source_x),
-        "ground_truth_source_y_delta": abs(int(nearest["y"]) - source_y),
-    }
+# Keep the training_export compatibility and monkeypatch import path stable;
+# source-pixel matching itself is owned by training/ground_truth_matching.
+from .training.ground_truth_matching import _candidate_ground_truth_link
 
 def export_training_page(
     page: Path,
@@ -307,95 +258,3 @@ def export_training_page(
     }
 
 
-def copy_project_context(project_root: Path, staging_root: Path) -> list[str]:
-    """Copy compact project-level context useful for reproducible training."""
-    project_root = Path(project_root)
-    staging_root = Path(staging_root)
-    target_root = staging_root / "project_context"
-    copied: list[str] = []
-    sources = [
-        (settings_path(project_root), "picture_capture_settings.json"),
-        (project_root / "wordslist.txt", "wordslist.txt"),
-        (profile_path(project_root), "dictionary_profile.json"),
-        (replace_rules_path(project_root), "_Replace.txt"),
-        (headword_filter_rules_path(project_root), "headword_filter_rules.txt"),
-    ]
-    for source, name in sources:
-        if source.exists() and source.is_file():
-            target = target_root / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-            copied.append(target.relative_to(staging_root).as_posix())
-    return copied
-
-
-def write_training_manifest(
-    staging_root: Path,
-    *,
-    project_name: str,
-    settings: AppSettings,
-    pages: list[dict[str, Any]],
-    context_files: list[str],
-    software_version: str,
-) -> Path:
-    exported_settings = asdict(settings)
-    manifest = {
-        "format": TRAINING_EXPORT_FORMAT,
-        "software_version": software_version,
-        "project_name": project_name,
-        "annotation_contract": {
-            "ground_truth": "saved .pdic lines confirmed by the user at export time",
-            "negative_candidates": "OCR review candidates not matched to a saved ground-truth line",
-            "coordinates": "ground truth, illustration polygons and page-template boundaries use original-image pixels",
-            "layout_coordinates": "exported layout geometry uses original-image X/Y pixels",
-            "persisted_geometry": "settings geometry uses original-image pixels directly; no reference-width scaling",
-            "page_split_rule": "future train/validation/test splits should be performed by dictionary, not adjacent pages",
-        },
-        "settings": exported_settings,
-        "page_count": len(pages),
-        "ground_truth_line_count": sum(int(p.get("ground_truth_count", 0)) for p in pages),
-        "page_records": pages,
-        "project_context_files": context_files,
-    }
-    path = Path(staging_root) / "dataset_manifest.json"
-    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    return path
-
-
-class TrainingExportCancelled(RuntimeError):
-    """Raised when a training-package build is cooperatively stopped."""
-
-
-def make_training_zip(
-    staging_root: Path,
-    zip_path: Path,
-    *,
-    should_stop: Callable[[], bool] | None = None,
-) -> Path:
-    """Create the training ZIP off to the side and publish it only when complete."""
-    staging_root = Path(staging_root)
-    zip_path = Path(zip_path)
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_zip = zip_path.with_name(f".{zip_path.name}.{uuid.uuid4().hex}.tmp")
-
-    def check_stop() -> None:
-        if should_stop is not None and should_stop():
-            raise TrainingExportCancelled("训练标记包导出已停止")
-
-    try:
-        temp_zip.unlink(missing_ok=True)
-        paths = sorted(staging_root.rglob("*"), key=lambda p: p.as_posix().casefold())
-        check_stop()
-        with zipfile.ZipFile(
-            temp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6,
-        ) as zf:
-            for path in paths:
-                check_stop()
-                if path.is_file():
-                    zf.write(path, arcname=path.relative_to(staging_root).as_posix())
-        check_stop()
-        temp_zip.replace(zip_path)
-    except Exception:
-        temp_zip.unlink(missing_ok=True)
-        raise
-    return zip_path

@@ -3,12 +3,12 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from picture_capture import dictionary_page_design as base
-from picture_capture import dictionary_page_layout_policy as policy
-from picture_capture import layout_composition
-from picture_capture import layout_line_start_refinement as robust
-from picture_capture import layout_physical_indent as physical
-from picture_capture.layout_profile_anchor import anchor_resolved_layout_to_profile
+from picture_capture.design import page_design as base
+from picture_capture.design import layout_policy as policy
+from picture_capture.layout import composition as layout_composition
+from picture_capture.layout import line_start_refinement as robust
+from picture_capture.layout import physical_indent as physical
+from picture_capture.layout.profile_anchor import anchor_resolved_layout_to_profile
 from picture_capture.models import AppSettings
 
 
@@ -80,7 +80,7 @@ def test_composed_policy_matches_legacy_wrapped_policy(monkeypatch):
 
 def test_unlined_composed_boundary_retains_physical_only_scope():
     root = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
-    source = (root / "unlined_physical_rows_resolver.py").read_text(encoding="utf-8")
+    source = (root / "unlined/physical_rows_resolver.py").read_text(encoding="utf-8")
     assert "infer_composed_physical_page_layout" in source
     assert "install_physical_indent_inference()" not in source
     assert "install_robust_line_starts()" not in source

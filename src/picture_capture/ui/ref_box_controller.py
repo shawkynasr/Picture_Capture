@@ -12,17 +12,17 @@ from tkinter import messagebox, simpledialog, ttk
 
 from PIL import Image, ImageColor, ImageTk
 
-from ..ref_boxes import (
+from ..ref.boxes import (
     RefBox, next_ref_id, read_ref_boxes, ref_box_ticket, write_ref_boxes,
 )
-from ..ref_box_geometry import (
+from ..ref.box_geometry import (
     hit_test, transform_box, action_cursor, ref_action_buttons,
 )
-from ..overlay_layout_helpers import effective_main_overlay_font_size
-from ..ref_text_label_layout import ref_text_label_rect
-from ..review_text_helpers import _entry_font_spec
-from ..ref_box_ocr import ocr_ref_boxes_job, local_ref_ocr_plan
-from ..ref_box_detection import (
+from .overlay_layout_helpers import effective_main_overlay_font_size
+from ..ref.text_label_layout import ref_text_label_rect
+from ..proofreading.text_helpers import _entry_font_spec
+from ..ref.ocr import ocr_ref_boxes_job, local_ref_ocr_plan
+from ..ref.detection import (
     add_ref_sample, associate_ref_to_entry, detect_ref_boxes_job,
     list_ref_samples, default_ref_box_dimensions,
     default_ref_sample_direction, REF_SAMPLE_DIRECTIONS,
@@ -650,7 +650,7 @@ class RefBoxController:
         app = self.app
         s = app.view_scale
         config = app.settings
-        from ..ui_compat import resolve_content_font_family
+        from .compat import resolve_content_font_family
         family = resolve_content_font_family(
             app, getattr(config, "ref_box_font_family", "自动（系统推荐）"),
             str(getattr(config, "ocr_language", "eng")),
@@ -794,7 +794,7 @@ class RefBoxController:
         if not indices:
             app.status_var.set("未选择 REF OCR 页面")
             return
-        from ..ref_boxes import ref_box_path
+        from ..ref.boxes import ref_box_path
         project = app.project
         pages = tuple(project.images)
         eligible = [i for i in indices if ref_box_path(pages[i]).is_file()]

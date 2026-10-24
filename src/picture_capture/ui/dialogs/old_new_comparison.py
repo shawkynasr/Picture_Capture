@@ -6,8 +6,8 @@ import re
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from ...project_storage import exports_root
-from ...ui_compat import fit_window_to_work_area
+from ...persistence.project_storage import exports_root
+from ..compat import fit_window_to_work_area
 from .common import _build_modern_dialog_heading
 
 

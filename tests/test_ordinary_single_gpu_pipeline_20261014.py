@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from picture_capture.ordinary_gpu_pipeline import (
+from picture_capture.ordinary.gpu_pipeline import (
     PreparedLayoutEstimate,
     detect_entries_staged_job,
     prepare_gpu_layout_job,
@@ -49,8 +49,8 @@ def test_staged_pipeline_opt_in_and_unsupported_settings_default_to_serial(monke
 
 
 def test_single_use_preflight_is_transferred_by_value_without_gpu(monkeypatch):
-    from picture_capture import dictionary_page_layout_policy as policy
-    from picture_capture import layout_detection
+    from picture_capture.design import layout_policy as policy
+    from picture_capture.layout import detection as layout_detection
 
     image = Image.new("RGB", (320, 470), "white")
     settings = SimpleNamespace(ordinary_auto_layout=True, layout_columns_policy="detect")
@@ -100,7 +100,7 @@ def test_unexpected_cpu_paddle_model_guard_invalidates_page():
 
 
 def test_real_paddle_detector_entrypoint_refuses_cpu_stage_before_import():
-    from picture_capture.layout_detection_legacy import _get_text_detector
+    from picture_capture.layout.detector_legacy import _get_text_detector
 
     prepared = PreparedLayoutEstimate(
         value="geom", page_size=(30, 40), source_size_bytes=100,
@@ -114,13 +114,13 @@ def test_real_paddle_detector_entrypoint_refuses_cpu_stage_before_import():
 
 
 def test_gui_pipeline_displays_per_page_gpu_and_cpu_stage_markers():
-    source = (
-        Path(__file__).resolve().parents[1] / "src"
-        / "picture_capture" / "app.py"
-    ).read_text(encoding="utf-8")
-    start = source.index("    def _start_parallel_batch_task(")
-    end = source.index("    def _finish_batch_task(", start)
-    part = source[start:end]
+    root = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
+    source = (root / "app.py").read_text(encoding="utf-8")
+    owner = (root / "ui" / "batch_workflow.py").read_text(encoding="utf-8")
+    assert "return _batch_workflow._start_parallel_batch_task(" in source
+    start = owner.index("def _start_parallel_batch_task(")
+    end = owner.index("def _finish_batch_task(", start)
+    part = owner[start:end]
     assert 'ProcessPoolExecutor(max_workers=1, mp_context=context)' in part
     assert '"pipeline_stage", position, total, label, "GPU版面预检"' in part
     assert '"pipeline_stage", position, total, label, "CPU画线与保存"' in part
@@ -129,8 +129,8 @@ def test_gui_pipeline_displays_per_page_gpu_and_cpu_stage_markers():
 
 def test_gpu_preflight_matches_page_policy_and_refuses_changed_image(tmp_path, monkeypatch):
     from picture_capture.models import AppSettings
-    from picture_capture import layout_detection
-    from picture_capture.profile_semantics import effective_page_settings
+    from picture_capture.layout import detection as layout_detection
+    from picture_capture.profile.semantics import effective_page_settings
     from picture_capture.image_utils import build_analysis_image
 
     page = tmp_path / "001.png"

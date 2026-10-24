@@ -134,13 +134,13 @@ def test_all_page_navigation_enters_same_shared_load_page_commit_path():
     import picture_capture.app as module
 
     path = Path(module.__file__).read_text(encoding="utf-8")
-    load_page = path.split("    def load_page(", 1)[1].split("    def change_page(", 1)[0]
+    project_session = (Path(module.__file__).parent / "ui/project_session_workflow.py").read_text(encoding="utf-8")
+    load_page = project_session.split("def load_page(", 1)[1]
     assert "save_review_before_page_change(self, index" in load_page
     assert "self._save_current_page_by_mode(sync_editors=not review_saved)" in load_page
     assert "refresh_review_after_page_change(self, preloaded if use_preloaded else None)" in load_page
-    review_change = path.split("    def change_page(self, delta: int) -> None:", 1)[1].split(
-        "\n\n\nclass PictureCaptureApp", 1
-    )[0]
+    review_owner = (Path(module.__file__).parent / "ui/review_page_lifecycle.py").read_text(encoding="utf-8")
+    review_change = review_owner.split("def change_page(self, deps: ReviewPageDeps, delta: int) -> None:", 1)[1]
     assert review_change.count("_request_render_rows(") == 0
     assert "current_already_saved=True" in review_change
     page_module = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "controllers" / "page.py"

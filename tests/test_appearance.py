@@ -4,7 +4,7 @@ import tkinter as tk
 
 from PIL import Image
 
-from picture_capture.appearance import (
+from picture_capture.ui.appearance import (
     _dark_option_value,
     _gsettings_color_scheme,
     _kde_color_scheme_from_text,
@@ -45,7 +45,7 @@ def test_cross_platform_system_theme_parsers(monkeypatch) -> None:
     assert _kde_color_scheme_from_text("[Colors:Window]\nBackground=32,36,42\n") == "dark"
     assert _kde_color_scheme_from_text("[Colors:Window]\nBackground=242,242,242\n") == "light"
 
-    import picture_capture.appearance as appearance
+    import picture_capture.ui.appearance as appearance
     monkeypatch.setattr(
         appearance, "_run_theme_command",
         lambda args: "Dark" if args and args[0] == "defaults" else "",
@@ -131,7 +131,7 @@ def test_classic_spinbox_state_surfaces_use_dark_input_and_button_colors() -> No
 
 
 def test_native_titlebar_helper_is_safe_off_windows(monkeypatch) -> None:
-    import picture_capture.appearance as appearance
+    import picture_capture.ui.appearance as appearance
 
     class UnexpectedWindowAccess:
         def __getattr__(self, name: str):
@@ -143,6 +143,8 @@ def test_native_titlebar_helper_is_safe_off_windows(monkeypatch) -> None:
 
 def test_dark_mode_is_integrated_without_changing_project_image_semantics() -> None:
     app_source = (ROOT / "src/picture_capture/app.py").read_text(encoding="utf-8")
+    project_session = (ROOT / "src/picture_capture/ui/project_session_workflow.py").read_text(encoding="utf-8")
+    review_source = (ROOT / "src/picture_capture/ui/review_workspace_workflow.py").read_text(encoding="utf-8")
     session_source = (
         ROOT / "src/picture_capture/ui/controllers/session.py"
     ).read_text(encoding="utf-8")
@@ -152,7 +154,7 @@ def test_dark_mode_is_integrated_without_changing_project_image_semantics() -> N
     guide_source = (
         ROOT / "src/picture_capture/ui/dialogs/usage_guide.py"
     ).read_text(encoding="utf-8")
-    profile_source = (ROOT / "src/picture_capture/profile_setup.py").read_text(encoding="utf-8")
+    profile_source = (ROOT / "src/picture_capture/profile/setup.py").read_text(encoding="utf-8")
 
     assert '"appearance_mode": app.appearance_preference' in session_source
     assert '"system": "跟随系统"' in app_source
@@ -162,10 +164,10 @@ def test_dark_mode_is_integrated_without_changing_project_image_semantics() -> N
     assert "if getattr(widget, \"_pc_appearance_map_pending\", False):" in app_source
     assert 'key = (id(self.image), int(size[0]), int(size[1]), binary, self.appearance_mode)' in app_source
     assert 'display = themed_display_image(display, self.appearance_mode)' in app_source
-    assert 'normalize_appearance_mode(preloaded.get("appearance_mode")) == self.appearance_mode' in app_source
-    assert 'appearance_mode = self.appearance_mode' in app_source
-    assert 'self._recent_projects_rebuild = rebuild' in app_source
-    assert 'getattr(event, "widget", None) is not dialog' in app_source
+    assert 'normalize_appearance_mode(preloaded.get("appearance_mode")) == self.appearance_mode' in project_session
+    assert 'appearance_mode = self.appearance_mode' in project_session
+    assert 'self._recent_projects_rebuild = rebuild' in project_session
+    assert 'getattr(event, "widget", None) is not dialog' in project_session
     assert '"*TCombobox*Listbox.background"' in app_source
     assert '"*TCombobox*Listbox.selectBackground"' in app_source
     assert 'apply_native_titlebar_appearance(root, self.appearance_mode)' in app_source
@@ -177,15 +179,17 @@ def test_dark_mode_is_integrated_without_changing_project_image_semantics() -> N
     assert 'activebackground=colors["accent_soft"]' in guide_source
     assert 'highlightthickness=0, takefocus=False' in guide_source
     assert 'self.parent_app._apply_current_appearance(self)' in guide_source
-    assert 'word_list_default_fg = palette["input_fg"]' in app_source
-    assert 'background="#d9d9d9", foreground="#111827"' in app_source
-    assert 'editor_frame._pc_skip_classic_appearance = True' in app_source
-    assert 'editor._pc_skip_classic_appearance = True' in app_source
-    assert 'palette["review_present_bg"]' in app_source
-    assert 'palette["review_absent_bg"]' in app_source
-    assert 'palette["review_membership_fg"]' in app_source
-    assert 'self._apply_current_appearance(dialog)' in app_source
-    assert 'themed_display_image(crop, self.parent.appearance_mode)' in app_source
+    assert 'word_list_default_fg = palette["input_fg"]' in review_source
+    assert 'background="#d9d9d9", foreground="#111827"' in review_source
+    assert 'editor_frame._pc_skip_classic_appearance = True' in review_source
+    focused_source = (ROOT / "src/picture_capture/ui/focused_filter_workflow.py").read_text(encoding="utf-8")
+    assert 'editor._pc_skip_classic_appearance = True' in focused_source
+    assert 'palette["review_present_bg"]' in review_source
+    assert 'palette["review_absent_bg"]' in review_source
+    assert 'palette["review_membership_fg"]' in review_source
+    assert 'self._apply_current_appearance(dialog)' in project_session
+    review_crop = (ROOT / "src/picture_capture/ui/review_crop_actions.py").read_text(encoding="utf-8")
+    assert 'themed_display_image(crop, self.parent.appearance_mode)' in review_crop
     assert 'themed_display_image(rendered, dialog.parent.appearance_mode)' in settings_help_source
     assert "themed_display_image(" in profile_source
     assert 'preview, getattr(self.parent, "appearance_mode", "light")' in profile_source

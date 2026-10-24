@@ -21,7 +21,7 @@ def main() -> int:
     PictureCaptureApp = app_module.PictureCaptureApp
     SettingsDialog = app_module.SettingsDialog
     UsageGuideWindow = app_module.UsageGuideWindow
-    from picture_capture.environment_center import EnvironmentCenterWindow
+    from picture_capture.ui.environment_center import EnvironmentCenterWindow
 
     finished = threading.Event()
 
@@ -106,7 +106,7 @@ def main() -> int:
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
         from PIL import Image
-        from picture_capture.page_thumbnail_cache import (
+        from picture_capture.thumbnail.cache import (
             thumbnail_cache_path, thumbnail_cache_dir,
             FINGERPRINT_KEY, SOURCE_FILENAME_KEY, source_fingerprint,
         )

@@ -18,7 +18,13 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from .models import AppSettings, Entry, resolved_tesseract_language
-from .paddle_headword_models import (
+from .ocr import review_finalization as _review_finalization
+from .ocr import pairing_arbitration as _ocr_pairing
+from .ocr import visual_evidence as _visual_evidence
+from .ocr import cjk_recovery as _cjk_recovery
+from .ocr import candidate_filter as _headword_filter
+from .ocr import page_detection as _page_detection
+from .ocr.headword_models import (
     GrammarTailParse,
     HeadwordFilterRule,
     HeadwordParse,
@@ -26,7 +32,7 @@ from .paddle_headword_models import (
     OCRRecord,
 )
 
-from .paddle_cache_storage import (
+from .ocr.paddle_cache_storage import (
     atomic_write_json_impl as _cache_atomic_write_json_impl,
     atomic_write_text_impl as _cache_atomic_write_text_impl,
     compact_cached_candidate_impl as _cache_compact_cached_candidate_impl,
@@ -45,10 +51,10 @@ from .quality.paddle_diagnostic_formatting import (
     issues_text_impl as _diag_issues_text_impl,
     tsv_clean_impl as _diag_tsv_clean_impl,
 )
-from .runtime_environment import resolve_paddle_device
+from .runtime.environment import resolve_paddle_device
 from .image_utils import normalize_page_rgb
-from .page_sections import PageSection, normalize_page_sections, section_index_for_v
-from .dictionary_profile import (
+from .persistence.page_sections import PageSection, normalize_page_sections, section_index_for_v
+from .profile.dictionary import (
     PROFILE_FILENAME,
     DictionaryProfile,
     effective_project_profile_id,
@@ -56,8 +62,8 @@ from .dictionary_profile import (
     load_dictionary_profile,
     starts_with_internal_article_symbol,
 )
-from .ocr_engines import find_tesseract, run_google_lens, tesseract_status
-from .visual_marker_templates import (
+from .ocr.engines import find_tesseract, run_google_lens, tesseract_status
+from .visual.marker_templates import (
     match_visual_marker_template,
     split_configured_symbols,
     visual_marker_samples_from_settings,
@@ -849,12 +855,12 @@ def get_paddle_engine(settings: AppSettings) -> Any:
     # Layout analysis and full OCR use separate Paddle pipelines. Once formal
     # OCR starts, the detection-only model is no longer needed and may otherwise
     # pin a second large CPU/GPU allocation for the rest of the session.
-    from .layout_detection import clear_text_detection_cache
+    from .layout.detection import clear_text_detection_cache
     clear_text_detection_cache()
     # Avoid the PaddlePaddle 3.3.x CPU PIR/oneDNN incompatibility also for
     # ordinary OCR, not only the separate layout detector.
     os.environ["FLAGS_enable_pir_api"] = "0"
-    from .windows_gpu import configure_windows_nvidia_dlls
+    from .runtime.windows_gpu import configure_windows_nvidia_dlls
     configure_windows_nvidia_dlls()
     try:
         from paddleocr import PaddleOCR
@@ -1075,7 +1081,7 @@ def _records_to_canonical_band(
     records: list[OCRRecord], source_band_size: tuple[int, int], transform_kind: str
 ) -> list[OCRRecord]:
     """Map OCR boxes to analysis space without transforming OCR input pixels."""
-    from .layout_transform import LayoutTransform
+    from .geometry.layout_transform import LayoutTransform
 
     transform = LayoutTransform(transform_kind)
     return [
@@ -1119,7 +1125,7 @@ def run_tesseract_band_records(
     psm_override: int | None = None,
 ) -> tuple[list[OCRRecord], str]:
     """Legacy public adapter; execution lives in an independent OCR module."""
-    from .ocr_tesseract_runner import run_tesseract_band_records_impl
+    from .ocr.tesseract_runner import run_tesseract_band_records_impl
     return run_tesseract_band_records_impl(
         band, settings, psm_override,
         resolve_fn=_tesseract_executable, group_fn=group_ocr_records,
@@ -2403,144 +2409,58 @@ def match_ocr_lines_to_image_boundaries(
     return matches
 
 
+def _visual_evidence_deps() -> _visual_evidence.VisualEvidenceDeps:
+    """Snapshot current monkeypatchable visual evidence operations for each call."""
+    return _visual_evidence.VisualEvidenceDeps(
+        _binary_rle_components=_binary_rle_components,
+        _visual_marker_shape_metrics=_visual_marker_shape_metrics,
+        _visual_family_symbol=_visual_family_symbol,
+        _classify_visual_symbol_component=_classify_visual_symbol_component,
+        _trusted_visual_marker_lanes=_trusted_visual_marker_lanes,
+        _apply_trusted_visual_marker_lanes=_apply_trusted_visual_marker_lanes,
+        _detect_visual_entry_markers=_detect_visual_entry_markers,
+        _match_visual_entry_markers_to_lines=_match_visual_entry_markers_to_lines,
+        _parse_cjk_visual_marker_line=_parse_cjk_visual_marker_line,
+        _parse_visual_configured_symbol_line=_parse_visual_configured_symbol_line,
+        _leading_cjk_ideograph=_leading_cjk_ideograph,
+        _cjk_visual_projection_runs=_cjk_visual_projection_runs,
+        _cjk_right_context_metrics=_cjk_right_context_metrics,
+        _cjk_right_context_features=_cjk_right_context_features,
+        _cjk_candidate_right_context_metrics=_cjk_candidate_right_context_metrics,
+        _cjk_candidate_right_context_features=_cjk_candidate_right_context_features,
+        _cjk_word_for_visual_run=_cjk_word_for_visual_run,
+        _otsu_threshold=_otsu_threshold,
+        _is_chinese_ocr=_is_chinese_ocr,
+        _repair_headword_ocr=_repair_headword_ocr,
+        _parse_chinese_bracketed_headword=_parse_chinese_bracketed_headword,
+        _is_japanese_ocr=_is_japanese_ocr,
+        _is_single_cjk_ideograph=_is_single_cjk_ideograph,
+        _true_runs=_true_runs,
+        parse_headword_text=parse_headword_text,
+        _parse_cjk_single_with_pinyin=_parse_cjk_single_with_pinyin,
+        match_visual_marker_template=match_visual_marker_template,
+        _SYMBOL_FAMILY_BY_LITERAL=_SYMBOL_FAMILY_BY_LITERAL,
+        _BRACKET_CLOSER_BY_OPENER=_BRACKET_CLOSER_BY_OPENER,
+    )
+
+
 def _binary_rle_components(
     mask: np.ndarray,
 ) -> list[tuple[int, int, int, int, int]]:
     """Dependency-free 8-connected components for visual marker analysis."""
-    mask = np.asarray(mask, dtype=bool)
-    if mask.ndim != 2 or mask.size == 0:
-        return []
-    height, _width = mask.shape
-    parent: list[int] = []
-    rank: list[int] = []
-    boxes: list[list[int]] = []
-
-    def make(x0: int, x1: int, y: int) -> int:
-        index = len(parent)
-        parent.append(index)
-        rank.append(0)
-        boxes.append([x0, y, x1, y + 1, x1 - x0])
-        return index
-
-    def find(index: int) -> int:
-        while parent[index] != index:
-            parent[index] = parent[parent[index]]
-            index = parent[index]
-        return index
-
-    def union(a: int, b: int) -> None:
-        ra, rb = find(a), find(b)
-        if ra == rb:
-            return
-        if rank[ra] < rank[rb]:
-            ra, rb = rb, ra
-        parent[rb] = ra
-        if rank[ra] == rank[rb]:
-            rank[ra] += 1
-
-    previous: list[tuple[int, int, int]] = []
-    for y in range(height):
-        padded = np.r_[False, mask[y], False].astype(np.int8)
-        changes = np.diff(padded)
-        starts = np.flatnonzero(changes == 1)
-        ends = np.flatnonzero(changes == -1)
-        current: list[tuple[int, int, int]] = []
-        cursor = 0
-        for x0, x1 in zip(starts.tolist(), ends.tolist()):
-            component = make(x0, x1, y)
-            while cursor < len(previous) and previous[cursor][1] < x0 - 1:
-                cursor += 1
-            k = cursor
-            while k < len(previous) and previous[k][0] <= x1 + 1:
-                px0, px1, prior = previous[k]
-                if px1 >= x0 - 1:
-                    union(component, prior)
-                k += 1
-            current.append((x0, x1, component))
-        previous = current
-
-    merged: dict[int, list[int]] = {}
-    for index, box in enumerate(boxes):
-        root = find(index)
-        target = merged.setdefault(root, [box[0], box[1], box[2], box[3], 0])
-        target[0] = min(target[0], box[0])
-        target[1] = min(target[1], box[1])
-        target[2] = max(target[2], box[2])
-        target[3] = max(target[3], box[3])
-        target[4] += box[4]
-    return [tuple(value) for value in merged.values()]
+    return _visual_evidence._binary_rle_components(_visual_evidence_deps(), mask)
 
 
 def _visual_marker_shape_metrics(mask: np.ndarray) -> dict[str, float]:
     """Geometry descriptors shared by configured visual symbol families."""
-    mask = np.asarray(mask, dtype=bool)
-    if mask.ndim != 2 or mask.size == 0 or not mask.any():
-        return {
-            "density": 0.0, "central_ink": 1.0, "outer_ink_fraction": 1.0,
-            "top_ink": 0.0, "bottom_ink": 0.0, "left_ink": 0.0, "right_ink": 0.0,
-            "corner_ink": 0.0, "midrow_width": 0.0, "toprow_width": 0.0,
-            "bottomrow_width": 0.0,
-        }
-    height, width = mask.shape
-    density = float(mask.mean())
-    y0, y1 = round(height * 0.30), round(height * 0.70)
-    x0, x1 = round(width * 0.30), round(width * 0.70)
-    central = mask[max(0, y0):max(y0 + 1, y1), max(0, x0):max(x0 + 1, x1)]
-    central_ink = float(central.mean()) if central.size else 1.0
-
-    yy, xx = np.indices(mask.shape, dtype=np.float64)
-    xn = (xx - (width - 1) / 2.0) / max(1.0, width / 2.0)
-    yn = (yy - (height - 1) / 2.0) / max(1.0, height / 2.0)
-    radius = np.sqrt(xn * xn + yn * yn)
-    dark_radius = radius[mask]
-    outer_ink_fraction = (
-        float(np.mean(dark_radius > 1.05)) if dark_radius.size else 1.0
-    )
-    edge_h = max(1, round(height * 0.22))
-    edge_w = max(1, round(width * 0.22))
-    top_ink = float(mask[:edge_h, :].mean())
-    bottom_ink = float(mask[-edge_h:, :].mean())
-    left_ink = float(mask[:, :edge_w].mean())
-    right_ink = float(mask[:, -edge_w:].mean())
-    corners = np.concatenate([
-        mask[:edge_h, :edge_w].ravel(),
-        mask[:edge_h, -edge_w:].ravel(),
-        mask[-edge_h:, :edge_w].ravel(),
-        mask[-edge_h:, -edge_w:].ravel(),
-    ])
-    corner_ink = float(corners.mean()) if corners.size else 0.0
-
-    def _row_width_ratio(y: int) -> float:
-        row = mask[max(0, min(height - 1, y))]
-        positions = np.flatnonzero(row)
-        if positions.size == 0:
-            return 0.0
-        return float((positions[-1] - positions[0] + 1) / max(1, width))
-
-    return {
-        "density": round(density, 4),
-        "central_ink": round(central_ink, 4),
-        "outer_ink_fraction": round(outer_ink_fraction, 4),
-        "top_ink": round(top_ink, 4),
-        "bottom_ink": round(bottom_ink, 4),
-        "left_ink": round(left_ink, 4),
-        "right_ink": round(right_ink, 4),
-        "corner_ink": round(corner_ink, 4),
-        "midrow_width": round(_row_width_ratio(height // 2), 4),
-        "toprow_width": round(_row_width_ratio(max(0, round(height * 0.18))), 4),
-        "bottomrow_width": round(_row_width_ratio(min(height - 1, round(height * 0.82))), 4),
-    }
+    return _visual_evidence._visual_marker_shape_metrics(_visual_evidence_deps(), mask)
 
 
 def _visual_family_symbol(
     inventory: dict[str, Any], family: str,
 ) -> tuple[str, str] | None:
     """Return (literal, role) for one configured visual family."""
-    for role, key in (("entry_marker", "entry_markers"), ("bracket_open", "bracket_openers")):
-        for symbol in inventory.get(key, ()):
-            if _SYMBOL_FAMILY_BY_LITERAL.get(str(symbol)) == family:
-                return str(symbol), role
-    return None
+    return _visual_evidence._visual_family_symbol(_visual_evidence_deps(), inventory, family)
 
 
 def _classify_visual_symbol_component(
@@ -2549,85 +2469,7 @@ def _classify_visual_symbol_component(
     inventory: dict[str, Any],
 ) -> tuple[str, str, str, dict[str, float]] | None:
     """Classify a connected component only into configured symbol families."""
-    height, width = mask.shape
-    if width <= 0 or height <= 0:
-        return None
-    aspect = width / max(1.0, float(height))
-    metrics = _visual_marker_shape_metrics(mask)
-    density = float(metrics["density"])
-    central = float(metrics["central_ink"])
-    outer = float(metrics["outer_ink_fraction"])
-    corner = float(metrics["corner_ink"])
-    top = float(metrics["top_ink"])
-    bottom = float(metrics["bottom_ink"])
-    left = float(metrics["left_ink"])
-    right = float(metrics["right_ink"])
-    mid_width = float(metrics["midrow_width"])
-    top_width = float(metrics["toprow_width"])
-    bottom_width = float(metrics["bottomrow_width"])
-    families = set(inventory.get("visual_families") or ())
-
-    checks: list[tuple[str, bool]] = [
-        ("circle_open",
-         0.72 <= aspect <= 1.30
-         and line_h * 0.78 <= width <= line_h * 1.30
-         and line_h * 0.76 <= height <= line_h * 1.30
-         and 0.22 <= density <= 0.42 and central <= 0.10 and outer <= 0.08),
-        ("circle_filled",
-         0.70 <= aspect <= 1.32
-         and line_h * 0.46 <= width <= line_h * 1.16
-         and line_h * 0.58 <= height <= line_h * 1.22
-         and 0.60 <= density <= 0.94 and central >= 0.58 and outer <= 0.11),
-        ("square_open",
-         0.72 <= aspect <= 1.30
-         and line_h * 0.55 <= height <= line_h * 1.30
-         and 0.18 <= density <= 0.55 and central <= 0.18
-         and min(top, bottom, left, right) >= 0.16 and corner >= 0.08),
-        ("square_filled",
-         0.72 <= aspect <= 1.30
-         and line_h * 0.45 <= height <= line_h * 1.25
-         and density >= 0.72 and central >= 0.70 and corner >= 0.45),
-        ("diamond_open",
-         0.70 <= aspect <= 1.35
-         and line_h * 0.55 <= height <= line_h * 1.35
-         and 0.14 <= density <= 0.50 and central <= 0.18
-         and corner <= 0.16
-         # A diamond widens much more sharply toward the mid-row than a ring.
-         # This prevents a configured ◇ profile from accepting an unconfigured ○.
-         and mid_width >= max(top_width, bottom_width) * 1.35),
-        ("diamond_filled",
-         0.70 <= aspect <= 1.35
-         and line_h * 0.50 <= height <= line_h * 1.30
-         and 0.45 <= density <= 0.82 and central >= 0.45
-         and corner <= 0.32
-         and mid_width >= max(top_width, bottom_width) * 1.35),
-        ("triangle_open",
-         0.65 <= aspect <= 1.50
-         and line_h * 0.52 <= height <= line_h * 1.35
-         and 0.12 <= density <= 0.48 and central <= 0.35
-         and bottom_width >= top_width * 1.35),
-        ("triangle_filled",
-         0.65 <= aspect <= 1.50
-         and line_h * 0.48 <= height <= line_h * 1.30
-         and density >= 0.38 and central >= 0.35
-         and bottom_width >= top_width * 1.25),
-        ("bracket_open",
-         0.18 <= aspect <= 0.95
-         and line_h * 0.55 <= height <= line_h * 1.55
-         and 0.12 <= density <= 0.68
-         and max(left, right) >= 0.20
-         and top >= 0.12 and bottom >= 0.12
-         and central <= 0.60),
-    ]
-    for family, passed in checks:
-        if family not in families or not passed:
-            continue
-        resolved = _visual_family_symbol(inventory, family)
-        if resolved is None:
-            continue
-        symbol, role = resolved
-        return family, symbol, role, metrics
-    return None
+    return _visual_evidence._classify_visual_symbol_component(_visual_evidence_deps(), mask, line_h, inventory)
 
 
 def _trusted_visual_marker_lanes(
@@ -2643,54 +2485,7 @@ def _trusted_visual_marker_lanes(
     independent X anchor for visual rescue.  Generic bracket shapes are then
     allowed only near this trusted lane.
     """
-    if not bool(inventory.get("lane_required", False)):
-        return {}
-
-    openers = tuple(
-        str(symbol)
-        for symbol in inventory.get("bracket_openers", ())
-        if str(symbol)
-    )
-    if not openers:
-        return {}
-
-    anchors: list[int] = []
-    for line in lines:
-        text = unicodedata.normalize("NFKC", str(line.text or "")).lstrip()
-        if not any(text.startswith(opener) for opener in openers):
-            continue
-        try:
-            anchors.append(int(line.box[0]))
-        except (TypeError, ValueError):
-            continue
-
-    # One OCR row can itself be a segmentation outlier.  Two independent rows
-    # are the minimum evidence required before generic shape rescue may use the
-    # lane.  Template-only rescue remains available when no lane can be learned.
-    if len(anchors) < 2:
-        return {}
-
-    line_h = max(8.0, float(median_height))
-    configured_tolerance = (
-        line_h
-        * max(
-            20,
-            min(
-                120,
-                int(inventory.get("lane_tolerance_percent") or 50),
-            ),
-        )
-        / 100.0
-    )
-    tolerance = max(8.0, min(configured_tolerance, line_h * 0.40))
-    return {
-        "bracket_open": {
-            "x": round(float(np.median(np.asarray(anchors, dtype=float))), 2),
-            "tolerance": round(float(tolerance), 2),
-            "count": len(anchors),
-            "source": "explicit_ocr_bracket_rows",
-        }
-    }
+    return _visual_evidence._trusted_visual_marker_lanes(_visual_evidence_deps(), lines, inventory, median_height)
 
 
 def _apply_trusted_visual_marker_lanes(
@@ -2706,42 +2501,7 @@ def _apply_trusted_visual_marker_lanes(
     components.  A dictionary template may still rescue such a page, but when
     it is the sole evidence it must clear a conservative 0.70 floor.
     """
-    lanes = dict(trusted_lanes or {})
-    output: list[dict[str, Any]] = []
-    for item in candidates:
-        role = str(item.get("role") or "")
-        if role != "bracket_open":
-            output.append(item)
-            continue
-
-        lane = lanes.get(role)
-        family = str(item.get("family") or "")
-        if lane is None:
-            if family != "dictionary_template":
-                continue
-            if float(item.get("template_score") or 0.0) < max(
-                float(template_threshold), 0.70
-            ):
-                continue
-            item["lane_required"] = True
-            item["lane_source"] = "template_only_no_ocr_anchor"
-            item["lane_anchor_count"] = 0
-            output.append(item)
-            continue
-
-        lane_x = float(lane.get("x") or 0.0)
-        tolerance = max(1.0, float(lane.get("tolerance") or 1.0))
-        delta = abs(float(item.get("x0") or 0.0) - lane_x)
-        if delta > tolerance:
-            continue
-        item["lane_x"] = round(lane_x, 2)
-        item["lane_delta"] = round(delta, 2)
-        item["lane_required"] = True
-        item["lane_source"] = str(lane.get("source") or "trusted_lane")
-        item["lane_anchor_count"] = int(lane.get("count") or 0)
-        item["lane_tolerance"] = round(tolerance, 2)
-        output.append(item)
-    return output
+    return _visual_evidence._apply_trusted_visual_marker_lanes(_visual_evidence_deps(), candidates, trusted_lanes, template_threshold=template_threshold)
 
 
 def _detect_visual_entry_markers(
@@ -2759,171 +2519,7 @@ def _detect_visual_entry_markers(
     active symbol inventory are considered. Unknown/custom literals remain OCR-
     only rather than being guessed from generic shapes.
     """
-    if gray.size == 0 or gray.ndim != 2:
-        return []
-    if inventory is None:
-        # Low-level historical API/tests called this detector without a profile.
-        # Keep that behavior as the original ○/● detector.
-        inventory = {
-            "enabled": True,
-            "entry_markers": ("○", "●"),
-            "bracket_openers": (),
-            "visual_rescue": True,
-            "lane_required": False,
-            "lane_tolerance_percent": 50,
-            "visual_families": ("circle_open", "circle_filled"),
-        }
-    else:
-        inventory = dict(inventory)
-    if not inventory.get("enabled", True) or not inventory.get("visual_rescue", True):
-        return []
-    templates = list(inventory.get("visual_templates") or [])
-    template_mode = str(inventory.get("visual_template_mode") or "combined")
-    template_enabled = bool(templates and template_mode != "off")
-    if not inventory.get("visual_families") and not template_enabled:
-        return []
-
-    height, width = gray.shape
-    line_h = max(8.0, float(median_height))
-    zone_width = min(
-        width,
-        max(int(left_limit + round(line_h * 2.0)), round(line_h * 2.8), 56),
-    )
-    lower = max(0, min(height - 1, int(lower_bound)))
-    if zone_width < 12 or lower >= height - 2:
-        return []
-
-    roi = gray[lower:, :zone_width]
-    threshold = _otsu_threshold(roi)
-    dark = roi <= threshold
-    candidates: list[dict[str, Any]] = []
-    broad_left = max(int(left_limit), round(line_h * 1.80))
-
-    for x0, y0, x1, y1, _area in _binary_rle_components(dark):
-        box_w = x1 - x0
-        box_h = y1 - y0
-        if box_w <= 0 or box_h <= 0 or x0 > broad_left:
-            continue
-        component = dark[y0:y1, x0:x1]
-        classified = None
-        template_match = None
-        if (
-            template_enabled
-            and line_h * 0.24 <= box_h <= line_h * 1.85
-            and line_h * 0.16 <= box_w <= line_h * 1.85
-        ):
-            try:
-                template_match = match_visual_marker_template(component, templates)
-            except ValueError:
-                template_match = None
-            if (
-                template_match is not None
-                and float(template_match.get("score") or 0.0)
-                >= float(inventory.get("visual_template_threshold") or 0.68)
-            ):
-                sample = dict(template_match.get("sample") or {})
-                role = str(sample.get("role") or "")
-                source = (
-                    inventory.get("entry_markers")
-                    if role == "entry_marker"
-                    else inventory.get("bracket_openers")
-                )
-                configured_symbol = str(next(iter(source or ()), ""))
-                sample_symbol = str(sample.get("literal") or "")
-                if str(inventory.get("visual_template_group_mode") or "role") == "literal":
-                    symbol = sample_symbol or configured_symbol
-                else:
-                    symbol = configured_symbol or sample_symbol
-                if role == "entry_marker" or (role == "bracket_open" and symbol):
-                    classified = (
-                        "dictionary_template",
-                        symbol,
-                        role,
-                        _visual_marker_shape_metrics(component),
-                    )
-
-        # In template-first mode a configured template set is authoritative:
-        # generic circle/square/triangle families are retained only when no
-        # templates exist. Combined mode uses the old family detector as a
-        # fallback when template similarity is insufficient.
-        if classified is None and not (template_enabled and template_mode == "template_first"):
-            classified = _classify_visual_symbol_component(
-                component, line_h, inventory
-            )
-        if classified is None:
-            continue
-        family, symbol, role, metrics = classified
-        legacy_type = {
-            "circle_open": "open_circle",
-            "circle_filled": "filled_circle",
-            "dictionary_template": "visual_template",
-        }.get(family, family)
-        item: dict[str, Any] = {
-            "type": legacy_type, "family": family, "symbol": symbol, "role": role,
-            "x0": int(x0), "x1": int(x1),
-            "y0": int(lower + y0), "y1": int(lower + y1),
-            "center_y": round(float(lower + (y0 + y1) / 2.0), 2),
-            "width": int(box_w), "height": int(box_h),
-            "threshold": int(threshold),
-        }
-        item.update(metrics)
-        if family == "dictionary_template" and template_match is not None:
-            matched_sample = dict(template_match.get("sample") or {})
-            item["template_score"] = float(template_match.get("score") or 0.0)
-            item["template_iou"] = float(template_match.get("iou") or 0.0)
-            item["template_projection"] = float(
-                template_match.get("projection") or 0.0
-            )
-            item["template_sample_id"] = str(matched_sample.get("id") or "")
-            item["template_source_page"] = str(
-                matched_sample.get("source_page") or ""
-            )
-            item["template_literal"] = str(matched_sample.get("literal") or "")
-        candidates.append(item)
-
-    if not candidates:
-        return []
-
-    candidates = _apply_trusted_visual_marker_lanes(
-        candidates,
-        trusted_lanes,
-        template_threshold=float(
-            inventory.get("visual_template_threshold") or 0.68
-        ),
-    )
-    if not candidates:
-        return []
-
-    # Lane filtering is role-aware. A dictionary can therefore keep one marker
-    # lane for ○/● and a nearby bracket lane without forcing both onto one X.
-    # Brackets with an explicit-OCR trusted lane were already filtered above;
-    # do not let surviving candidates vote themselves into a different lane.
-    if bool(inventory.get("lane_required", False)):
-        tolerance = max(
-            6.0,
-            line_h * max(20, min(120, int(inventory.get("lane_tolerance_percent") or 50))) / 100.0,
-        )
-        filtered: list[dict[str, Any]] = []
-        for role in ("entry_marker", "bracket_open"):
-            group = [item for item in candidates if item.get("role") == role]
-            if not group:
-                continue
-            if role in (trusted_lanes or {}):
-                filtered.extend(group)
-                continue
-            if len(group) >= 3:
-                lane_x = float(np.median([item["x0"] for item in group]))
-                group = [
-                    item for item in group
-                    if abs(float(item["x0"]) - lane_x) <= tolerance
-                ]
-                for item in group:
-                    item["lane_x"] = round(lane_x, 2)
-                    item["lane_delta"] = round(abs(float(item["x0"]) - lane_x), 2)
-                    item["lane_required"] = True
-            filtered.extend(group)
-        candidates = filtered
-    return candidates
+    return _visual_evidence._detect_visual_entry_markers(_visual_evidence_deps(), gray, median_height, left_limit, lower_bound=lower_bound, inventory=inventory, trusted_lanes=trusted_lanes)
 
 
 def _match_visual_entry_markers_to_lines(
@@ -2932,43 +2528,7 @@ def _match_visual_entry_markers_to_lines(
     median_height: float,
 ) -> dict[int, dict[str, Any]]:
     """Pair visual ○/● markers with OCR rows on the same physical line."""
-    if not lines or not markers:
-        return {}
-    line_h = max(8.0, float(median_height))
-    max_delta = max(8.0, line_h * 0.80)
-    proposals: list[tuple[float, int, int]] = []
-    for marker_index, marker in enumerate(markers):
-        marker_center = float(marker["center_y"])
-        marker_x1 = int(marker["x1"])
-        for line_index, line in enumerate(lines):
-            x0, y0, _x1, y1 = line.box
-            line_center = (y0 + y1) / 2.0
-            delta = abs(line_center - marker_center)
-            if delta > max_delta:
-                continue
-            if x0 > marker_x1 + line_h * 3.2:
-                continue
-            overlap = max(
-                0, min(int(marker["y1"]), y1) - max(int(marker["y0"]), y0)
-            )
-            if overlap <= 0 and delta > line_h * 0.55:
-                continue
-            proposals.append((delta, marker_index, line_index))
-
-    matches: dict[int, dict[str, Any]] = {}
-    used_markers: set[int] = set()
-    used_lines: set[int] = set()
-    for delta, marker_index, line_index in sorted(proposals):
-        if marker_index in used_markers or line_index in used_lines:
-            continue
-        item = dict(markers[marker_index])
-        item["match_method"] = "visual_marker_nearest_row"
-        item["ocr_line_index"] = int(line_index)
-        item["center_delta"] = round(float(delta), 2)
-        matches[line_index] = item
-        used_markers.add(marker_index)
-        used_lines.add(line_index)
-    return matches
+    return _visual_evidence._match_visual_entry_markers_to_lines(_visual_evidence_deps(), lines, markers, median_height)
 
 
 def _parse_cjk_visual_marker_line(
@@ -2982,47 +2542,7 @@ def _parse_cjk_visual_marker_line(
     The visual template itself supplies the entry-boundary evidence, so this
     rescue path does not require OCR to recover the configured Unicode marker.
     """
-    if not _is_chinese_ocr(settings):
-        return None
-    parse_text, repairs = _repair_headword_ocr(text)
-    # At most a few OCR junk glyphs may precede the Han lemma where the printed
-    # marker was. Keep the same compact CJK lemma grammar as marker-prefixed OCR.
-    match = re.search(
-        r"(?P<lemma>[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]"
-        r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaffA-Za-z0-9·-]{0,23})",
-        parse_text[:72],
-    )
-    if match is None or match.start("lemma") > 4:
-        return None
-    raw = match.group("lemma")
-    normalized = unicodedata.normalize("NFKC", raw).strip()
-    marker_label = marker_symbol or "visual-template"
-    return HeadwordParse(
-        raw=raw,
-        normalized=normalized,
-        has_pos=False,
-        pos_text="",
-        has_inflection=False,
-        inflection_text="",
-        has_descriptor=True,
-        descriptor_text="cjk_marker_pinyin",
-        match_end=max(1, match.end("lemma")),
-        looks_like_continuation=False,
-        continuation_reason="",
-        corrected_raw=raw,
-        parse_text=parse_text,
-        ocr_repairs=tuple(repairs),
-        variants=(),
-        plural_text="",
-        usage_text="",
-        definition_text=parse_text[match.end("lemma"):].strip(),
-        parser_stage="cjk_visual_marker_rescue",
-        parser_trace=(
-            f"visual_entry_marker:{marker_label}",
-            "cjk_visual_marker_rescue",
-        ),
-        bug_types=(),
-    )
+    return _visual_evidence._parse_cjk_visual_marker_line(_visual_evidence_deps(), text, marker_symbol, settings, profile)
 
 
 def _parse_visual_configured_symbol_line(
@@ -3032,47 +2552,7 @@ def _parse_visual_configured_symbol_line(
     profile: DictionaryProfile,
 ) -> HeadwordParse | None:
     """Recover a configured fixed-symbol head when OCR lost the symbol itself."""
-    role = str(visual_symbol.get("role") or "")
-    symbol = str(visual_symbol.get("symbol") or "")
-    if role == "entry_marker":
-        return _parse_cjk_visual_marker_line(text, symbol, settings, profile)
-    if role != "bracket_open" or not symbol:
-        return None
-
-    parse_text, _repairs = _repair_headword_ocr(text)
-    closer = _BRACKET_CLOSER_BY_OPENER.get(symbol, "")
-    # When OCR dropped the opening bracket, require either a visible matching
-    # closer or a short headword-like physical row.  This keeps a visual bracket
-    # component from swallowing a long definition line.
-    has_closer = bool(closer and closer in parse_text[:72])
-    compact = parse_text.strip()
-    if not has_closer and len(compact) > 24:
-        return None
-
-    match = re.search(
-        r"[\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]",
-        parse_text[:16],
-    )
-    if match is None or match.start() > 6:
-        return None
-    synthetic = symbol + parse_text[match.start():]
-    parsed = _parse_chinese_bracketed_headword(
-        synthetic,
-        settings,
-        enforce_chinese_language=not (
-            _is_chinese_ocr(settings) or _is_japanese_ocr(settings)
-        ),
-        allow_japanese_reading_prefix=False,
-        allowed_openers=(symbol,),
-    )
-    if parsed is None:
-        return None
-    parsed.parser_stage = "cjk_visual_bracket_rescue"
-    parsed.parser_trace = (
-        f"visual_headword_symbol:{symbol}",
-        "cjk_visual_bracket_rescue",
-    )
-    return parsed
+    return _visual_evidence._parse_visual_configured_symbol_line(_visual_evidence_deps(), text, visual_symbol, settings, profile)
 
 
 def _leading_cjk_ideograph(text: str) -> str:
@@ -3083,30 +2563,8 @@ def _leading_cjk_ideograph(text: str) -> str:
     as 案1 / 暗2 (circled digits normalize to ASCII digits under NFKC). The
     image-level oversized-run gate remains mandatory.
     """
-    normalized = unicodedata.normalize("NFKC", text or "").lstrip()
-    if not normalized or not _is_single_cjk_ideograph(normalized[0]):
-        return ""
-    tail = normalized[1:].lstrip()
-    if not tail:
-        return normalized[0]
-    first_tail = tail[0]
-    if _is_single_cjk_ideograph(first_tail):
-        return ""
-    if first_tail.isalpha():
-        return normalized[0]
-    sense = re.match(r"^\d{1,2}(?=$|\s|\(|\[|（|［|/|·|,|，|:|：|\.|-)", tail)
-    if sense is not None:
-        remainder = tail[sense.end():].lstrip(" \t([（［/·,，:：.-")
-        if not remainder or not _is_single_cjk_ideograph(remainder[0]):
-            return normalized[0]
-    if first_tail in "([（［/·,，:：":
-        remainder = tail[1:].lstrip(" \t([（［/·,，:：")
-        if not remainder or (
-            remainder[0].isalpha()
-            and not _is_single_cjk_ideograph(remainder[0])
-        ):
-            return normalized[0]
-    return ""
+    return _visual_evidence._leading_cjk_ideograph(_visual_evidence_deps(), text)
+
 
 def _cjk_visual_projection_runs(
     gray: np.ndarray,
@@ -3125,80 +2583,7 @@ def _cjk_visual_projection_runs(
     way to recover the entry Y position.  This detector does *not* decide the
     word; it only supplies visual runs that must still be associated with OCR.
     """
-    if gray.size == 0:
-        return 0, []
-    ratio = max(0.25, float(pixel_scale))
-    zone_width = min(gray.shape[1], max(48, round(100 * ratio)))
-    if zone_width <= 0:
-        return 0, []
-    threshold = _otsu_threshold(gray[:, :zone_width])
-    dark_counts = (gray[:, :zone_width] <= threshold).sum(axis=1)
-    active = dark_counts >= max(3, round(zone_width * 0.015))
-
-    # Fill only tiny vertical holes inside a glyph.  Do not bridge the whitespace
-    # between ordinary dictionary lines.
-    max_gap = max(2, round(2.2 * ratio))
-    active_list = active.tolist()
-    index = 0
-    while index < len(active_list):
-        if active_list[index]:
-            index += 1
-            continue
-        end = index
-        while end < len(active_list) and not active_list[end]:
-            end += 1
-        if index > 0 and end < len(active_list) and end - index <= max_gap:
-            active_list[index:end] = [True] * (end - index)
-        index = end
-
-    runs = _true_runs(np.asarray(active_list, dtype=bool))
-    runtime_width = max(1, int(gray.shape[1]))
-    expected_body = max(
-        8.0,
-        float(settings.character_height),
-    )
-    body_heights = [
-        end - start for start, end in runs
-        if expected_body * 0.45 <= end - start <= expected_body * 1.55
-    ]
-    if body_heights:
-        body_median = float(np.median(np.asarray(body_heights, dtype=float)))
-    else:
-        plausible = [end - start for start, end in runs if end - start >= max(6, round(5 * ratio))]
-        body_median = float(np.median(np.asarray(plausible, dtype=float))) if plausible else expected_body
-
-    if relaxed:
-        # Discovery is deliberately high-recall; final promotion still requires
-        # a tightly cropped local OCR result that resolves to one Han headword.
-        # A lower-distribution reference prevents consecutive display heads from
-        # inflating the page median and hiding one another.
-        raw_body_reference = (
-            float(np.percentile(np.asarray(body_heights, dtype=float), 35))
-            if body_heights else body_median
-        )
-        # The left strip of a character dictionary may contain almost nothing
-        # except display heads. Cap the discovery reference at the configured
-        # ordinary line height so a page full of consecutive large glyphs does
-        # not redefine "normal" upward and hide the smaller display heads.
-        body_reference = min(raw_body_reference, expected_body)
-        minimum_large = max(body_reference * 1.28, expected_body * 1.25)
-        maximum_large = max(
-            minimum_large + 1.0,
-            body_reference * 4.2,
-            expected_body * 4.0,
-        )
-    else:
-        minimum_large = max(body_median * 1.45, expected_body * 1.55)
-        maximum_large = max(minimum_large + 1.0, body_median * 3.6)
-    result: list[tuple[int, int]] = []
-    for start, end in runs:
-        height = end - start
-        if start < header_cutoff:
-            continue
-        if height < minimum_large or height > maximum_large:
-            continue
-        result.append((start, end))
-    return zone_width, result
+    return _visual_evidence._cjk_visual_projection_runs(_visual_evidence_deps(), gray, header_cutoff, settings, pixel_scale, relaxed=relaxed)
 
 
 def _cjk_right_context_metrics(
@@ -3217,132 +2602,12 @@ def _cjk_right_context_metrics(
     with the detected run height rather than fixed pixels so the cue survives DPI
     changes.  This is supporting evidence, never a standalone headword decision.
     """
-    enabled = bool(
-        getattr(settings, "profile_cjk_right_context_enabled", True)
-    )
-    width_percent = max(
-        30,
-        min(
-            200,
-            int(getattr(settings, "profile_cjk_right_context_width_percent", 80) or 80),
-        ),
-    )
-    metrics: dict[str, Any] = {
-        "enabled": enabled,
-        "available": False,
-        "sparse": False,
-        "width_percent": width_percent,
-        "width_px": 0,
-        "blank_ratio": 0.0,
-        "lower_blank_ratio": 0.0,
-        "row_occupancy": 1.0,
-        "ink_density": 1.0,
-        "baseline_ink_density": 0.0,
-        "density_ratio": 1.0,
-        "sparse_votes": 0,
-    }
-    if not enabled or gray.size == 0:
-        return metrics
-
-    image_h, image_w = gray.shape[:2]
-    start = max(0, min(image_h, int(run[0])))
-    end = max(start + 1, min(image_h, int(run[1])))
-    run_height = max(1, end - start)
-    x0 = max(0, min(image_w, int(zone_width)))
-    requested = max(8, round(run_height * width_percent / 100.0))
-    x1 = min(image_w, x0 + requested)
-    if x1 - x0 < 6:
-        return metrics
-
-    analysis_top = max(0, min(image_h, int(header_cutoff)))
-    threshold_source = gray[analysis_top:, x0:x1]
-    if threshold_source.size == 0:
-        threshold_source = gray[:, x0:x1]
-    threshold = _otsu_threshold(threshold_source)
-
-    roi = gray[start:end, x0:x1]
-    if roi.size == 0:
-        return metrics
-    dark = roi <= threshold
-    ink_density = float(np.mean(dark))
-    blank_ratio = 1.0 - ink_density
-
-    lower_offset = max(0, min(dark.shape[0] - 1, round(dark.shape[0] * 0.35)))
-    lower = dark[lower_offset:, :]
-    lower_blank_ratio = (
-        1.0 - float(np.mean(lower)) if lower.size else blank_ratio
-    )
-    row_dark_counts = dark.sum(axis=1)
-    row_ink_floor = max(1, round(dark.shape[1] * 0.035))
-    row_occupancy = float(np.mean(row_dark_counts >= row_ink_floor))
-
-    baseline_parts: list[np.ndarray] = []
-    if start > analysis_top:
-        baseline_parts.append(gray[analysis_top:start, x0:x1])
-    if end < image_h:
-        baseline_parts.append(gray[end:image_h, x0:x1])
-    baseline = (
-        np.concatenate(baseline_parts, axis=0)
-        if baseline_parts else np.empty((0, x1 - x0), dtype=gray.dtype)
-    )
-    if baseline.size:
-        baseline_ink_density = float(np.mean(baseline <= threshold))
-    else:
-        baseline_ink_density = 0.0
-    density_ratio = (
-        ink_density / max(0.01, baseline_ink_density)
-        if baseline_ink_density > 0
-        else 1.0
-    )
-
-    votes = 0
-    if blank_ratio >= 0.78:
-        votes += 1
-    if lower_blank_ratio >= 0.86:
-        votes += 1
-    if row_occupancy <= 0.50:
-        votes += 1
-    if baseline_ink_density >= 0.02 and density_ratio <= 0.60:
-        votes += 1
-    sparse = bool(lower_blank_ratio >= 0.80 and votes >= 2)
-
-    metrics.update({
-        "available": True,
-        "sparse": sparse,
-        "width_px": int(x1 - x0),
-        "blank_ratio": round(blank_ratio, 4),
-        "lower_blank_ratio": round(lower_blank_ratio, 4),
-        "row_occupancy": round(row_occupancy, 4),
-        "ink_density": round(ink_density, 4),
-        "baseline_ink_density": round(baseline_ink_density, 4),
-        "density_ratio": round(density_ratio, 4),
-        "sparse_votes": int(votes),
-    })
-    return metrics
+    return _visual_evidence._cjk_right_context_metrics(_visual_evidence_deps(), gray, run, zone_width, settings, header_cutoff=header_cutoff)
 
 
 def _cjk_right_context_features(metrics: dict[str, Any] | None) -> dict[str, Any]:
     """Flatten right-context diagnostics into JSON-safe candidate features."""
-    if not metrics:
-        return {}
-    return {
-        "cjk_right_context_enabled": bool(metrics.get("enabled", False)),
-        "cjk_right_context_available": bool(metrics.get("available", False)),
-        "cjk_right_context_sparse": bool(metrics.get("sparse", False)),
-        "cjk_right_context_width_percent": int(metrics.get("width_percent", 0) or 0),
-        "cjk_right_context_width_px": int(metrics.get("width_px", 0) or 0),
-        "cjk_right_blank_ratio": float(metrics.get("blank_ratio", 0.0) or 0.0),
-        "cjk_lower_right_blank_ratio": float(
-            metrics.get("lower_blank_ratio", 0.0) or 0.0
-        ),
-        "cjk_right_row_occupancy": float(
-            metrics.get("row_occupancy", 0.0) or 0.0
-        ),
-        "cjk_right_density_ratio": float(
-            metrics.get("density_ratio", 1.0) or 1.0
-        ),
-        "cjk_right_sparse_votes": int(metrics.get("sparse_votes", 0) or 0),
-    }
+    return _visual_evidence._cjk_right_context_features(_visual_evidence_deps(), metrics)
 
 
 def _cjk_candidate_right_context_metrics(
@@ -3361,80 +2626,14 @@ def _cjk_candidate_right_context_metrics(
     window from the page-local median and inspect the area immediately to the
     right of the candidate itself.
     """
-    x0, y0, x1, y1 = (int(value) for value in box)
-    box_height = max(1, y1 - y0)
-    expected_height = max(box_height, round(max(1.0, median_height) * 1.45))
-    center_y = (y0 + y1) / 2.0
-    run_start = round(center_y - expected_height / 2.0)
-    run_end = run_start + expected_height
-    image_h, image_w = gray.shape[:2]
-    if run_start < header_cutoff:
-        run_end += header_cutoff - run_start
-        run_start = header_cutoff
-    if run_end > image_h:
-        run_start = max(header_cutoff, run_start - (run_end - image_h))
-        run_end = image_h
-
-    # Start at the candidate's own right edge.  For very narrow/clipped boxes,
-    # keep at least a modest glyph-width estimate so we do not sample through
-    # the right half of the Han character itself.
-    estimated_glyph_width = max(
-        box_height,
-        round(max(1.0, median_height) * 0.78),
-    )
-    context_x = max(x1, x0 + estimated_glyph_width)
-    context_x = min(max(0, context_x), image_w)
-    metrics = _cjk_right_context_metrics(
-        gray,
-        (run_start, run_end),
-        context_x,
-        settings,
-        header_cutoff=header_cutoff,
-    )
-    metrics["candidate_box_height"] = int(box_height)
-    metrics["candidate_expected_height"] = int(expected_height)
-    metrics["candidate_context_x"] = int(context_x)
-    metrics["candidate_run_start"] = int(run_start)
-    metrics["candidate_run_end"] = int(run_end)
-    metrics["candidate_baseline_supported"] = bool(
-        float(metrics.get("baseline_ink_density", 0.0) or 0.0) >= 0.01
-    )
-    return metrics
+    return _visual_evidence._cjk_candidate_right_context_metrics(_visual_evidence_deps(), gray, box, median_height, settings, header_cutoff=header_cutoff)
 
 
 def _cjk_candidate_right_context_features(
     metrics: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Candidate-local right-context diagnostics with a non-colliding prefix."""
-    if not metrics:
-        return {}
-    return {
-        "cjk_candidate_right_context_available": bool(
-            metrics.get("available", False)
-        ),
-        "cjk_candidate_right_context_sparse": bool(metrics.get("sparse", False)),
-        "cjk_candidate_right_blank_ratio": float(
-            metrics.get("blank_ratio", 0.0) or 0.0
-        ),
-        "cjk_candidate_lower_right_blank_ratio": float(
-            metrics.get("lower_blank_ratio", 0.0) or 0.0
-        ),
-        "cjk_candidate_right_row_occupancy": float(
-            metrics.get("row_occupancy", 0.0) or 0.0
-        ),
-        "cjk_candidate_right_density_ratio": float(
-            metrics.get("density_ratio", 1.0) or 1.0
-        ),
-        "cjk_candidate_right_sparse_votes": int(
-            metrics.get("sparse_votes", 0) or 0
-        ),
-        "cjk_candidate_right_context_x": int(
-            metrics.get("candidate_context_x", 0) or 0
-        ),
-        "cjk_candidate_expected_height": int(
-            metrics.get("candidate_expected_height", 0) or 0
-        ),
-    }
+    return _visual_evidence._cjk_candidate_right_context_features(_visual_evidence_deps(), metrics)
 
 
 def _cjk_word_for_visual_run(
@@ -3453,121 +2652,36 @@ def _cjk_word_for_visual_run(
     structure may safely relax the visual-box gate, while unparsed fallback
     candidates remain deliberately strict.
     """
-    start, end = run
-    center = (start + end) / 2.0
-    height = max(1, end - start)
-    ranked: list[tuple[float, int, float, str, OCRRecord]] = []
-    for record in records:
-        x0, y0, x1, y1 = record.box
-        if x0 > zone_width * 1.12:
-            continue
-        record_height = max(1, y1 - y0)
-        record_width = max(1, x1 - x0)
-        overlap = max(0, min(end, y1) - max(start, y0))
-        record_center = (y0 + y1) / 2.0
-        distance = abs(record_center - center)
+    return _visual_evidence._cjk_word_for_visual_run(_visual_evidence_deps(), records, run, zone_width, settings, profile=profile, right_context=right_context)
 
-        parsed = parse_headword_text(record.text, settings, profile=profile)
-        profile_pinyin = None
-        parser_controls = int(
-            getattr(settings, "profile_parser_controls_version", 0) or 0
-        ) >= 1
-        single_enabled = (
-            bool(getattr(settings, "profile_cjk_allow_single_headword", True))
-            if parser_controls else True
-        )
-        if single_enabled:
-            # "大字单字" is the user-facing Project Profile contract.  Inside an
-            # already detected oversized visual run, a record that starts with
-            # one Han glyph plus romanization is strong structure even when the
-            # generic parser/profile metadata did not return a parsed object.
-            # The compact-width and overlap gates below still prevent ordinary
-            # definition lines from using this relaxed path.
-            profile_pinyin = _parse_cjk_single_with_pinyin(record.text, settings)
-        if profile_pinyin is not None:
-            parsed = profile_pinyin
-        parsed_single = bool(
-            parsed and _is_single_cjk_ideograph(parsed.normalized)
-        )
-        profile_pinyin_single = bool(
-            profile_pinyin is not None and parsed_single
-        )
-        profile_visual_single = bool(
-            parsed_single
-            and single_enabled
-            and profile is not None
-            and profile.family == "cjk_visual"
-            and parsed is not None
-            and parsed.parser_stage in {
-                "chinese_single_character",
-                "chinese_single_character_with_variant",
-            }
-        )
-        word = parsed.normalized if parsed_single else _leading_cjk_ideograph(record.text)
-        if not word:
-            continue
 
-        context_available = bool(
-            right_context and right_context.get("available")
-        )
-        context_sparse = bool(
-            right_context and right_context.get("sparse")
-        )
-        if profile_pinyin_single or profile_visual_single:
-            # Strong Project-Profile structure plus a sparse right-side layout is
-            # especially characteristic of a real display head.  It safely buys
-            # a little extra recall when OCR vertically clips the glyph.  If the
-            # right side is dense, keep a slightly stricter box gate rather than
-            # rejecting the otherwise strong OCR structure outright.
-            if context_sparse:
-                minimum_height_ratio = 0.24
-                overlap_ratio = 0.18
-                distance_ratio = 0.76
-            elif context_available:
-                minimum_height_ratio = 0.30
-                overlap_ratio = 0.24
-                distance_ratio = 0.70
-            else:
-                # Backward-compatible neutral behavior for callers/caches that
-                # do not yet carry right-context metrics.
-                minimum_height_ratio = 0.28
-                overlap_ratio = 0.22
-                distance_ratio = 0.72
-            if record_width > zone_width * 1.75:
-                continue
-            if distance > height * distance_ratio:
-                continue
-        elif parsed_single:
-            minimum_height_ratio = 0.40
-            overlap_ratio = 0.30
-        else:
-            # Weak fallback evidence should not be rescued from a dense block of
-            # ordinary body text when the right-context measurement is available.
-            if context_available and not context_sparse:
-                continue
-            minimum_height_ratio = 0.55
-            overlap_ratio = 0.45
 
-        # OCR boxes are integer-valued; allow half a pixel of quantization
-        # tolerance at an exact ratio boundary (e.g. 14 px / 50 px = 0.28).
-        if record_height + 0.5 < height * minimum_height_ratio:
-            continue
-        overlap_floor = min(record_height, height) * overlap_ratio
-        if overlap < overlap_floor:
-            continue
-
-        # The unparsed fallback is intentionally stricter: it must start inside
-        # the left visual zone instead of merely containing a Han character.
-        if not parsed_single and x0 > zone_width * 0.95:
-            continue
-
-        quality_rank = 0 if profile_pinyin_single else (1 if parsed_single else 2)
-        ranked.append((distance, quality_rank, -float(record.confidence), word, record))
-    if not ranked:
-        return "", 0.0, None
-    ranked.sort(key=lambda item: (item[1], item[0], item[2]))
-    _distance, _quality, _neg_conf, word, record = ranked[0]
-    return word, float(record.confidence), record
+def _cjk_recovery_deps() -> _cjk_recovery.CjkRecoveryDeps:
+    """Use current core symbols for OCR-recovery patch and cache compatibility."""
+    return _cjk_recovery.CjkRecoveryDeps(
+        _robust_record_line_height=_robust_record_line_height,
+        _single_cjk_from_local_records=_single_cjk_from_local_records,
+        _recover_oversized_cjk_ocr_records=_recover_oversized_cjk_ocr_records,
+        _record_already_represents_oversized_run=_record_already_represents_oversized_run,
+        _recover_image_first_oversized_cjk_records=_recover_image_first_oversized_cjk_records,
+        _suppress_raw_records_shadowed_by_verified_cjk_recovery=_suppress_raw_records_shadowed_by_verified_cjk_recovery,
+        refine_separator_y=refine_separator_y,
+        refine_separator_y_adaptive=refine_separator_y_adaptive,
+        refine_first_content_y=refine_first_content_y,
+        parse_headword_text=parse_headword_text,
+        _is_single_cjk_ideograph=_is_single_cjk_ideograph,
+        _leading_cjk_ideograph=_leading_cjk_ideograph,
+        _is_chinese_ocr=_is_chinese_ocr,
+        _header_cutoff=_header_cutoff,
+        _cjk_visual_projection_runs=_cjk_visual_projection_runs,
+        get_paddle_engine=get_paddle_engine,
+        run_paddle_band=run_paddle_band,
+        _separator_analysis_x_bounds=_separator_analysis_x_bounds,
+        _otsu_threshold=_otsu_threshold,
+        _true_runs=_true_runs,
+        normalize_page_rgb=normalize_page_rgb,
+        _VERIFIED_OVERSIZED_CJK_RECOVERIES=_VERIFIED_OVERSIZED_CJK_RECOVERIES,
+    )
 
 
 def _robust_record_line_height(
@@ -3575,19 +2689,7 @@ def _robust_record_line_height(
     settings: AppSettings,
 ) -> float:
     """Estimate ordinary OCR-line height while ignoring giant merged boxes."""
-    heights = sorted(
-        max(1, int(record.box[3]) - int(record.box[1]))
-        for record in records
-        if record.text
-    )
-    if not heights:
-        return max(8.0, float(settings.character_height))
-    keep = max(1, int(math.ceil(len(heights) * 0.80)))
-    sample = heights[:keep]
-    return max(
-        8.0,
-        float(np.median(np.asarray(sample, dtype=float))),
-    )
+    return _cjk_recovery._robust_record_line_height(_cjk_recovery_deps(), records, settings)
 
 
 def _single_cjk_from_local_records(
@@ -3598,34 +2700,7 @@ def _single_cjk_from_local_records(
     max_left_x: int | None = None,
 ) -> tuple[str, float, str]:
     """Return the best single-Han head from a tightly cropped local OCR pass."""
-    ranked: list[tuple[int, int, float, str, str]] = []
-    for record in records:
-        if max_left_x is not None and int(record.box[0]) > int(max_left_x):
-            continue
-        text = str(record.text or "").strip()
-        if not text:
-            continue
-        parsed = parse_headword_text(text, settings, profile=profile)
-        if parsed is not None and _is_single_cjk_ideograph(parsed.normalized):
-            word = parsed.normalized
-            quality = 0
-        else:
-            word = _leading_cjk_ideograph(text)
-            quality = 1
-        if not word:
-            continue
-        ranked.append((
-            quality,
-            max(0, int(record.box[0])),
-            -float(record.confidence),
-            word,
-            text,
-        ))
-    if not ranked:
-        return "", 0.0, ""
-    ranked.sort()
-    _quality, _x0, neg_conf, word, source_text = ranked[0]
-    return word, max(0.0, -neg_conf), source_text
+    return _cjk_recovery._single_cjk_from_local_records(_cjk_recovery_deps(), records, settings, profile, max_left_x=max_left_x)
 
 
 def _recover_oversized_cjk_ocr_records(
@@ -3645,190 +2720,16 @@ def _recover_oversized_cjk_ocr_records(
     a small local Paddle pass, so a head entirely omitted from the giant-box
     transcription can still be recovered.
     """
-    if (
-        not records
-        or not _is_chinese_ocr(settings)
-        or str(
-            getattr(settings, "layout_writing_mode", "horizontal-tb")
-        ).startswith("vertical")
-    ):
-        return list(records), []
+    return _cjk_recovery._recover_oversized_cjk_ocr_records(_cjk_recovery_deps(), records, band, settings, profile, engine=engine, pixel_scale=pixel_scale)
 
-    parser_controls = int(
-        getattr(settings, "profile_parser_controls_version", 0) or 0
-    ) >= 1
-    if parser_controls and not bool(
-        getattr(settings, "profile_cjk_allow_single_headword", True)
-    ):
-        return list(records), []
 
-    gray = np.asarray(ImageOps.grayscale(band), dtype=np.uint8)
-    scale = max(0.01, float(pixel_scale))
-    header_cutoff = _header_cutoff(gray, settings, scale)
-    zone_width, visual_runs = _cjk_visual_projection_runs(
-        gray, header_cutoff, settings, scale
-    )
-    if len(visual_runs) < 2 or zone_width <= 0:
-        return list(records), []
-
-    normal_height = _robust_record_line_height(records, settings)
-    giant_height_floor = max(
-        normal_height * 2.8,
-        float(settings.character_height) * 2.5,
-    )
-    output = list(records)
-    details: list[dict[str, Any]] = []
-
-    for parent in list(records):
-        x0, y0, _x1, y1 = (int(value) for value in parent.box)
-        parent_height = max(1, y1 - y0)
-        if x0 > zone_width * 1.25 or parent_height < giant_height_floor:
-            continue
-
-        runs = [
-            run for run in visual_runs
-            if max(
-                0,
-                min(y1, run[1]) - max(y0, run[0]),
-            ) >= max(1, run[1] - run[0]) * 0.55
-        ]
-        if len(runs) < 2:
-            continue
-
-        local_engine = engine
-        if local_engine is None:
-            try:
-                local_engine = get_paddle_engine(settings)
-            except Exception:
-                local_engine = None
-
-        parent_chars = [
-            ch for ch in str(parent.text or "")
-            if _is_single_cjk_ideograph(ch)
-        ]
-        exact_parent_fallback = (
-            parent_chars if len(parent_chars) == len(runs) else []
-        )
-
-        recovered: list[OCRRecord] = []
-        run_debug: list[dict[str, Any]] = []
-        for run_index, (run_start, run_end) in enumerate(runs):
-            run_height = max(1, int(run_end) - int(run_start))
-            pad_y = max(6, round(run_height * 0.12))
-            crop_top = max(0, int(run_start) - pad_y)
-            crop_bottom = min(band.height, int(run_end) + pad_y)
-            crop_right = min(
-                band.width,
-                max(
-                    zone_width * 2,
-                    round(run_height * 2.2),
-                    zone_width + round(run_height * 1.25),
-                ),
-            )
-            word = ""
-            confidence = 0.0
-            source_text = ""
-            local_records: list[OCRRecord] = []
-            if (
-                local_engine is not None
-                and crop_bottom > crop_top
-                and crop_right >= 24
-            ):
-                try:
-                    local_crop = normalize_page_rgb(band).crop(
-                        (0, crop_top, crop_right, crop_bottom)
-                    )
-                    local_records = run_paddle_band(
-                        local_crop, settings, engine=local_engine
-                    )
-                    word, confidence, source_text = (
-                        _single_cjk_from_local_records(
-                            local_records,
-                            settings,
-                            profile,
-                            max_left_x=max(
-                                12, round(zone_width * 1.15)
-                            ),
-                        )
-                    )
-                except Exception:
-                    local_records = []
-
-            if not word and exact_parent_fallback:
-                word = exact_parent_fallback[run_index]
-                confidence = float(parent.confidence)
-                source_text = str(parent.text or "")
-
-            if not word:
-                run_debug.append({
-                    "run": [int(run_start), int(run_end)],
-                    "status": "local_ocr_no_single_cjk",
-                    "local_texts": [
-                        str(record.text) for record in local_records
-                    ],
-                })
-                continue
-
-            synthetic_right = min(
-                band.width,
-                max(zone_width, round(run_height * 1.10)),
-            )
-            recovered_confidence = (
-                float(confidence)
-                if local_records
-                else float(parent.confidence)
-            )
-            recovered.append(OCRRecord(
-                text=word,
-                confidence=max(0.0, min(1.0, recovered_confidence)),
-                box=(
-                    max(0, min(x0, round(zone_width * 0.15))),
-                    int(run_start),
-                    max(1, int(synthetic_right)),
-                    int(run_end),
-                ),
-                recovery="oversized_multi_entry_local_ocr",
-                recovery_source_text=source_text,
-                parent_box=tuple(int(v) for v in parent.box),
-            ))
-            run_debug.append({
-                "run": [int(run_start), int(run_end)],
-                "status": "recovered",
-                "word": word,
-                "local_text": source_text,
-                "confidence": round(
-                    max(0.0, min(1.0, recovered_confidence)), 6
-                ),
-            })
-
-        fully_recovered = len(recovered) == len(runs)
-        details.append({
-            "parent_box": [int(v) for v in parent.box],
-            "parent_text": str(parent.text or ""),
-            "parent_height": int(parent_height),
-            "normal_line_height": round(float(normal_height), 3),
-            "visual_run_count": len(runs),
-            "recovered_count": len(recovered),
-            "applied": bool(fully_recovered),
-            "runs": run_debug,
-        })
-        # Do not partially replace a giant box. Losing one physical head is
-        # worse than retaining the original imperfect record; a future forced
-        # refresh/local OCR pass may recover all runs.
-        if not fully_recovered:
-            continue
-
-        output = [record for record in output if record is not parent]
-        output.extend(recovered)
-
-    output.sort(key=lambda item: (item.box[1], item.box[0]))
-    return output, details
 
 
 _VERIFIED_OVERSIZED_CJK_RECOVERIES = {
     "oversized_multi_entry_local_ocr",
     "image_first_oversized_local_ocr",
 }
+
 
 
 def _record_already_represents_oversized_run(
@@ -3843,22 +2744,7 @@ def _record_already_represents_oversized_run(
     Giant or multi-line boxes are deliberately excluded because they are the
     failure mode the image-first channel is intended to bypass.
     """
-    x0, y0, _x1, y1 = (int(value) for value in record.box)
-    run_start, run_end = (int(run[0]), int(run[1]))
-    run_height = max(1, run_end - run_start)
-    record_height = max(1, y1 - y0)
-    if x0 > zone_width * 1.25 or record_height > run_height * 1.85:
-        return False
-    overlap = max(0, min(y1, run_end) - max(y0, run_start))
-    center_delta = abs(
-        ((y0 + y1) / 2.0) - ((run_start + run_end) / 2.0)
-    )
-    if overlap < run_height * 0.30 and center_delta > run_height * 0.45:
-        return False
-    if str(record.recovery or "") in _VERIFIED_OVERSIZED_CJK_RECOVERIES:
-        return True
-    parsed = parse_headword_text(record.text, settings, profile=profile)
-    return bool(parsed and _is_single_cjk_ideograph(parsed.normalized))
+    return _cjk_recovery._record_already_represents_oversized_run(_cjk_recovery_deps(), record, run, zone_width, settings, profile)
 
 
 def _recover_image_first_oversized_cjk_records(
@@ -3878,153 +2764,7 @@ def _recover_image_first_oversized_cjk_records(
     remain rejected while clipped, omitted, or out-of-parent-box CJK heads can
     become ordinary downstream candidates.
     """
-    if (
-        not _is_chinese_ocr(settings)
-        or str(
-            getattr(settings, "layout_writing_mode", "horizontal-tb")
-        ).startswith("vertical")
-        or not (
-            getattr(profile, "family", "") == "cjk_visual"
-            or getattr(profile, "key", "") == "cjk_visual"
-        )
-    ):
-        return list(records), []
-
-    parser_controls = int(
-        getattr(settings, "profile_parser_controls_version", 0) or 0
-    ) >= 1
-    if parser_controls and not bool(
-        getattr(settings, "profile_cjk_allow_single_headword", True)
-    ):
-        return list(records), []
-
-    gray = np.asarray(ImageOps.grayscale(band), dtype=np.uint8)
-    scale = max(0.01, float(pixel_scale))
-    header_cutoff = _header_cutoff(gray, settings, scale)
-    zone_width, visual_runs = _cjk_visual_projection_runs(
-        gray,
-        header_cutoff,
-        settings,
-        scale,
-        relaxed=True,
-    )
-    if not visual_runs or zone_width <= 0:
-        return list(records), []
-
-    local_engine = engine
-    if local_engine is None:
-        try:
-            local_engine = get_paddle_engine(settings)
-        except Exception:
-            local_engine = None
-    if local_engine is None:
-        return list(records), [{
-            "mode": "image_first_oversized_run_rescue",
-            "applied": False,
-            "reason": "local_ocr_unavailable",
-            "visual_run_count": len(visual_runs),
-        }]
-
-    rgb_band = normalize_page_rgb(band)
-    output = list(records)
-    details: list[dict[str, Any]] = []
-    for run_start, run_end in visual_runs[:32]:
-        run = (int(run_start), int(run_end))
-        if any(
-            _record_already_represents_oversized_run(
-                record,
-                run,
-                zone_width,
-                settings,
-                profile,
-            )
-            for record in output
-        ):
-            details.append({
-                "mode": "image_first_oversized_run_rescue",
-                "run": [int(run_start), int(run_end)],
-                "status": "already_represented",
-                "applied": False,
-            })
-            continue
-
-        run_height = max(1, int(run_end) - int(run_start))
-        pad_y = max(6, round(run_height * 0.14))
-        crop_top = max(0, int(run_start) - pad_y)
-        crop_bottom = min(band.height, int(run_end) + pad_y)
-        crop_right = min(
-            band.width,
-            max(
-                zone_width * 2,
-                round(run_height * 2.25),
-                zone_width + round(run_height * 1.35),
-            ),
-        )
-        local_records: list[OCRRecord] = []
-        word = ""
-        confidence = 0.0
-        source_text = ""
-        try:
-            if crop_bottom > crop_top and crop_right >= 24:
-                local_crop = rgb_band.crop(
-                    (0, crop_top, crop_right, crop_bottom)
-                )
-                local_records = run_paddle_band(
-                    local_crop,
-                    settings,
-                    engine=local_engine,
-                )
-                word, confidence, source_text = _single_cjk_from_local_records(
-                    local_records,
-                    settings,
-                    profile,
-                    max_left_x=max(12, round(zone_width * 1.20)),
-                )
-        except Exception:
-            local_records = []
-
-        if not word:
-            details.append({
-                "mode": "image_first_oversized_run_rescue",
-                "run": [int(run_start), int(run_end)],
-                "status": "local_ocr_no_single_cjk",
-                "applied": False,
-                "local_texts": [
-                    str(record.text) for record in local_records
-                ],
-            })
-            continue
-
-        synthetic_right = min(
-            band.width,
-            max(zone_width, round(run_height * 1.10)),
-        )
-        candidate = OCRRecord(
-            text=word,
-            confidence=max(0.0, min(1.0, float(confidence))),
-            box=(
-                0,
-                int(run_start),
-                max(1, int(synthetic_right)),
-                int(run_end),
-            ),
-            recovery="image_first_oversized_local_ocr",
-            recovery_source_text=source_text,
-            parent_box=None,
-        )
-        output.append(candidate)
-        details.append({
-            "mode": "image_first_oversized_run_rescue",
-            "run": [int(run_start), int(run_end)],
-            "status": "recovered",
-            "applied": True,
-            "word": word,
-            "local_text": source_text,
-            "confidence": round(float(candidate.confidence), 6),
-        })
-
-    output.sort(key=lambda item: (item.box[1], item.box[0]))
-    return output, details
+    return _cjk_recovery._recover_image_first_oversized_cjk_records(_cjk_recovery_deps(), records, band, settings, profile, engine=engine, pixel_scale=pixel_scale)
 
 
 def _suppress_raw_records_shadowed_by_verified_cjk_recovery(
@@ -4038,85 +2778,7 @@ def _suppress_raw_records_shadowed_by_verified_cjk_recovery(
     a giant raw box spanning several recovered heads. Suppression affects only
     the effective derived record list; the raw cache remains untouched.
     """
-    verified = [
-        record for record in records
-        if str(record.recovery or "") in _VERIFIED_OVERSIZED_CJK_RECOVERIES
-    ]
-    if not verified:
-        return list(records), []
-
-    def _norm(text: str) -> str:
-        return re.sub(
-            r"\s+",
-            "",
-            unicodedata.normalize("NFKC", str(text or "")),
-        )
-
-    output: list[OCRRecord] = []
-    details: list[dict[str, Any]] = []
-    for record in records:
-        if str(record.recovery or ""):
-            output.append(record)
-            continue
-
-        raw_text = _norm(record.text)
-        rx0, ry0, rx1, ry1 = (int(value) for value in record.box)
-        raw_height = max(1, ry1 - ry0)
-        suppressor: OCRRecord | None = None
-        reason = ""
-
-        for recovered in verified:
-            sx0, sy0, sx1, sy1 = (int(value) for value in recovered.box)
-            recovered_height = max(1, sy1 - sy0)
-            vertical_overlap = max(0, min(ry1, sy1) - max(ry0, sy0))
-            horizontal_overlap = max(0, min(rx1, sx1) - max(rx0, sx0))
-            if (
-                vertical_overlap < recovered_height * 0.45
-                or horizontal_overlap <= 0
-            ):
-                continue
-
-            source_text = _norm(recovered.recovery_source_text)
-            recovered_text = _norm(recovered.text)
-            if source_text and raw_text == source_text:
-                suppressor = recovered
-                reason = "same_recovery_source_text"
-                break
-
-            # Conservative fallback for engines that normalize away a sense
-            # suffix locally. Require the same leading Han plus a clearly taller
-            # raw box so ordinary neighboring OCR fragments are not removed.
-            raw_leading = _leading_cjk_ideograph(record.text)
-            if (
-                raw_leading
-                and recovered_text == raw_leading
-                and raw_height >= recovered_height * 1.20
-            ):
-                suppressor = recovered
-                reason = "same_leading_han_taller_raw_box"
-                break
-
-        if suppressor is None:
-            output.append(record)
-            continue
-
-        details.append({
-            "mode": "verified_cjk_recovery_duplicate_suppression",
-            "applied": True,
-            "status": "suppressed_raw_record",
-            "reason": reason,
-            "raw_text": str(record.text or ""),
-            "raw_box": [int(v) for v in record.box],
-            "recovered_word": str(suppressor.text or ""),
-            "recovery_source_text": str(
-                suppressor.recovery_source_text or ""
-            ),
-            "recovered_box": [int(v) for v in suppressor.box],
-            "recovery": str(suppressor.recovery or ""),
-        })
-
-    output.sort(key=lambda item: (item.box[1], item.box[0]))
-    return output, details
+    return _cjk_recovery._suppress_raw_records_shadowed_by_verified_cjk_recovery(_cjk_recovery_deps(), records)
 
 
 def refine_separator_y(
@@ -4139,102 +2801,7 @@ def refine_separator_y(
     line is the headword, while projection only nudges the marker to the safest
     whitespace between the preceding line and the current one.
     """
-    if not settings.paddle_refine_separator_y or gray.size == 0:
-        return int(coarse_y), {"enabled": False, "reason": "disabled"}
-
-    height, width = gray.shape[:2]
-    if height <= 2 or width <= 8:
-        return int(coarse_y), {"enabled": True, "reason": "image_too_small"}
-
-    coarse_y = int(min(height - 1, max(lower_bound, coarse_y)))
-    line_height = max(2, int(line_height))
-    search_ratio = max(0.05, min(0.80, float(settings.paddle_separator_search_ratio)))
-    search_radius = max(2, round(line_height * search_ratio))
-    top = max(int(lower_bound), coarse_y - search_radius)
-    bottom = min(height - 1, coarse_y + search_radius)
-    if bottom <= top:
-        return coarse_y, {"enabled": True, "reason": "empty_search"}
-
-    x0, x1 = _separator_analysis_x_bounds(width, settings, pixel_scale)
-
-    roi = gray[top:bottom + 1, x0:x1]
-    threshold = _otsu_threshold(roi)
-    ink = roi <= threshold
-
-    # Remove page borders / vertical rules that remain dark through almost the
-    # whole local search window. They add a constant term to every row and can
-    # flatten the whitespace valley.
-    if ink.shape[0] >= 3 and ink.shape[1] >= 3:
-        rule_columns = ink.mean(axis=0) >= 0.72
-        if rule_columns.any():
-            ink = ink.copy()
-            ink[:, rule_columns] = False
-
-    row_ink = ink.mean(axis=1).astype(np.float64)
-    band_radius = max(0, round(max(0, settings.paddle_separator_band_radius) * pixel_scale))
-    band_radius = min(band_radius, max(0, (len(row_ink) - 1) // 3))
-    if band_radius > 0:
-        kernel = np.ones(2 * band_radius + 1, dtype=np.float64) / (2 * band_radius + 1)
-        padded = np.pad(row_ink, (band_radius, band_radius), mode="edge")
-        smooth = np.convolve(padded, kernel, mode="valid")
-    else:
-        smooth = row_ink.copy()
-
-    minimum_index = int(np.argmin(smooth))
-    minimum = float(smooth[minimum_index])
-    # Expand around the minimum through rows that are effectively part of the
-    # same whitespace valley. The tolerance scales to both image width and the
-    # local distribution, so near-white plateaus are centred rather than pinned
-    # to whichever scan row happened to contain zero pixels.
-    q35 = float(np.percentile(smooth, 35)) if smooth.size else minimum
-    quantization = 1.0 / max(1, ink.shape[1] * max(1, 2 * band_radius + 1))
-    valley_tolerance = max(quantization, (q35 - minimum) * 0.35)
-    low_rows = smooth <= (minimum + valley_tolerance)
-    runs = _true_runs(low_rows)
-    valley = next(
-        ((start, end) for start, end in runs if start <= minimum_index < end),
-        (minimum_index, minimum_index + 1),
-    )
-    valley_center = round((valley[0] + valley[1] - 1) / 2)
-
-    # A low-ink run that reaches the edge of our search interval is not a
-    # bounded inter-line gap.  The common case is the first printed line of a
-    # page/column: there may be a large blank area above it, and centring that
-    # open whitespace would drag the separator far upward.  In that situation
-    # keep the OCR coarse marker instead of inventing a new Y from an unbounded
-    # valley.
-    # Only an upper-edge-open valley is dangerous for separator placement.
-    # The genuine gap immediately above a tightly packed headword can extend
-    # to the *bottom* of a small search interval, so bottom contact alone must
-    # not suppress a useful downward correction.
-    valley_touches_search_edge = valley[0] == 0
-    if valley_touches_search_edge:
-        refined_y = int(coarse_y)
-        refinement_reason = "open_valley_at_search_edge_keep_coarse"
-    else:
-        refined_y = int(top + valley_center)
-        refinement_reason = "bounded_low_ink_valley"
-
-    return refined_y, {
-        "enabled": True,
-        "reason": refinement_reason,
-        "coarse_y": coarse_y,
-        "refined_y": refined_y,
-        "shift": refined_y - coarse_y,
-        "search_top": top,
-        "search_bottom": bottom,
-        "search_radius": search_radius,
-        "line_height": line_height,
-        "band_radius": band_radius,
-        "threshold": threshold,
-        "minimum_ink_ratio": round(minimum, 6),
-        "coarse_ink_ratio": round(float(smooth[min(len(smooth) - 1, max(0, coarse_y - top))]), 6),
-        "valley_start": int(top + valley[0]),
-        "valley_end": int(top + valley[1] - 1),
-        "valley_touches_search_edge": valley_touches_search_edge,
-        "analysis_x0": x0,
-        "analysis_x1": x1,
-    }
+    return _cjk_recovery.refine_separator_y(_cjk_recovery_deps(), gray, coarse_y, line_height, settings, pixel_scale=pixel_scale, lower_bound=lower_bound)
 
 
 def refine_separator_y_adaptive(
@@ -4254,234 +2821,7 @@ def refine_separator_y_adaptive(
     print has no stable blank run, ``fallback_refiner`` selects the local-valley
     fallback without changing the adaptive geometry policy.
     """
-    if not settings.paddle_refine_separator_y or gray.size == 0:
-        return int(coarse_y), {"enabled": False, "reason": "disabled", "adaptive_mode": "off"}
-    height, width = gray.shape[:2]
-    if height <= 2 or width <= 8:
-        return int(coarse_y), {"enabled": True, "reason": "image_too_small", "adaptive_mode": "fallback"}
-
-    line_h = max(3, int(round(reference_line_height)))
-    coarse_y = int(min(height - 1, max(lower_bound, coarse_y)))
-    if content_top is None:
-        runtime_width = max(1, int(gray.shape[1]))
-        row_padding = int(settings.row_padding)
-        content_top = coarse_y + max(0, row_padding)
-    content_top = int(min(height - 1, max(lower_bound, content_top)))
-
-    # Analyse enough of the column to see the preceding blank band and a small
-    # portion of the current entry.  The logic remains local to the candidate.
-    look_up = max(8, round(line_h * 1.30))
-    # Look far enough below OCR box.y to recover when the box accidentally
-    # starts inside the preceding text line.  The actual headword can begin
-    # after one full inter-line gap, so half a line was insufficient.
-    look_down = max(7, round(line_h * 1.10))
-    top = max(int(lower_bound), content_top - look_up)
-    bottom = min(height - 1, content_top + look_down)
-    if bottom <= top:
-        return coarse_y, {"enabled": True, "reason": "empty_search", "adaptive_mode": "fallback"}
-
-    x0, x1 = _separator_analysis_x_bounds(width, settings, pixel_scale)
-    roi = gray[top:bottom + 1, x0:x1]
-    threshold = _otsu_threshold(roi)
-    ink = roi <= threshold
-
-    # A page border / column rule can be black on every row and would make an
-    # otherwise empty separator band look non-blank. Remove such rule columns.
-    if ink.shape[0] >= 3 and ink.shape[1] >= 3:
-        rule_columns = ink.mean(axis=0) >= 0.72
-        if rule_columns.any():
-            # Remove only *narrow* persistent dark runs. A broad text block can
-            # occupy the same X range on several neighbouring lines and must not
-            # be mistaken for a vertical page rule.
-            narrow_rule = np.zeros_like(rule_columns, dtype=bool)
-            max_rule_width = max(2, round(ink.shape[1] * 0.025))
-            for a, b in _true_runs(rule_columns):
-                if b - a <= max_rule_width:
-                    narrow_rule[a:b] = True
-            if narrow_rule.any():
-                ink = ink.copy()
-                ink[:, narrow_rule] = False
-
-    row_ink = ink.mean(axis=1).astype(np.float64)
-    if row_ink.size >= 3:
-        padded = np.pad(row_ink, (1, 1), mode="edge")
-        smooth = np.convolve(padded, np.ones(3, dtype=np.float64) / 3.0, mode="valid")
-    else:
-        smooth = row_ink.copy()
-
-    # "Blank" is intentionally tolerant rather than exactly zero: old scans
-    # contain dust, antialiasing and residual punctuation.  Conversely, an ink
-    # onset must be sustained for several rows so a single speck does not cause
-    # us to reverse direction too early.
-    quantization = 1.0 / max(1, ink.shape[1] * 3)
-    positive = smooth[smooth > 0]
-    low_positive = float(np.percentile(positive, 20)) if positive.size else 0.0
-    blank_threshold = max(quantization * 2.5, min(0.010, low_positive * 0.45 if low_positive else 0.0025))
-    blank_mask = smooth <= blank_threshold
-    ink_threshold = max(blank_threshold * 1.8, quantization * 5.0)
-    ink_mask = smooth > ink_threshold
-
-    target_local = int(min(len(smooth) - 1, max(0, content_top - top)))
-    min_ink_rows = max(2, round(line_h * 0.07))
-    min_blank_rows = max(2, round(line_h * 0.08))
-    # User-configurable safety clearance is a literal source-pixel distance.
-    # A value of 0 is allowed when the user deliberately wants the rule to
-    # touch the detected ink boundary.
-    configured_safety = max(0, int(getattr(settings, "paddle_separator_safety_px", 2)))
-    safety = max(0, round(configured_safety * max(0.5, float(pixel_scale))))
-
-    # Step 1: establish an image-derived ink onset rather than blindly trusting
-    # OCR box.y.  OCR can occasionally merge the preceding definition line into
-    # the headword box, so a non-blank box top is not automatically the current
-    # headword.  If box.y starts in ink, look a short distance downward for a
-    # *real inter-line blank run* followed by sustained ink; when found, the ink
-    # after that gap is the current headword.  This relocation uses a stricter
-    # blank-run length than ordinary separator refinement so internal white holes
-    # inside a large Han glyph are not mistaken for a line break.
-    max_onset_local = min(len(smooth) - 1, target_local + max(6, round(line_h * 0.90)))
-    onset_local: int | None = None
-    relocated_from_prior_ink = False
-    box_top_was_blank = bool(blank_mask[target_local])
-    relocation_blank_rows = max(min_blank_rows, round(line_h * 0.14))
-
-    if box_top_was_blank:
-        i = target_local + 1
-        while i <= max_onset_local:
-            run_end = min(len(smooth), i + min_ink_rows)
-            sustained_nonblank = (
-                run_end - i >= min_ink_rows
-                and bool(np.all(~blank_mask[i:run_end]))
-            )
-            if sustained_nonblank or bool(ink_mask[i]):
-                onset_local = i
-                break
-            i += 1
-    else:
-        # First assume box.y is correct.  Only replace it when a sufficiently
-        # long blank run appears soon below it and is followed by a new ink run.
-        i = target_local + max(1, min_ink_rows)
-        while i <= max_onset_local:
-            if not bool(blank_mask[i]):
-                i += 1
-                continue
-            gap_start = i
-            while i <= max_onset_local and bool(blank_mask[i]):
-                i += 1
-            gap_end = i
-            if gap_end - gap_start < relocation_blank_rows:
-                continue
-            j = gap_end
-            while j <= max_onset_local:
-                run_end = min(len(smooth), j + min_ink_rows)
-                sustained_nonblank = (
-                    run_end - j >= min_ink_rows
-                    and bool(np.all(~blank_mask[j:run_end]))
-                )
-                if sustained_nonblank or bool(ink_mask[j]):
-                    onset_local = j
-                    relocated_from_prior_ink = True
-                    break
-                j += 1
-            if onset_local is not None:
-                break
-        if onset_local is None:
-            onset_local = target_local
-
-    if onset_local is None:
-        onset_local = target_local
-
-    onset_y = top + onset_local
-    anchor_y = int(min(height - 1, max(lower_bound, onset_y - safety)))
-
-    # Step 2: reverse direction and find the nearest *consecutive* blank run
-    # immediately above the current glyph.  We scan upward from the ink onset,
-    # accumulate blank rows, and accept the first run reaching min_blank_rows.
-    blank_run_end: int | None = None       # exclusive, nearest to the glyph
-    blank_run_start: int | None = None
-    j = onset_local - 1
-    while j >= 0:
-        if blank_mask[j]:
-            run_end = j + 1
-            k = j
-            while k >= 0 and blank_mask[k]:
-                k -= 1
-            run_start = k + 1
-            if run_end - run_start >= min_blank_rows:
-                blank_run_start, blank_run_end = run_start, run_end
-                break
-            j = k
-        else:
-            j -= 1
-
-    if blank_run_start is not None and blank_run_end is not None:
-        # Use the bottom of the nearest valid blank band.  Keep ``safety`` rows
-        # clear of the actual ink onset so the rule never cuts into the glyph.
-        # This is equivalent to "nearest blank above the word, then stay ~2 px
-        # above the ink" and is intentionally more downward-biased than v2.8.13.
-        blank_bottom_y = top + blank_run_end - 1
-        refined = min(blank_bottom_y, onset_y - safety)
-        refined = int(min(height - 1, max(lower_bound, refined)))
-        reason = "nearest_blank_band_above_headword"
-        return refined, {
-            "enabled": True,
-            "reason": reason,
-            "adaptive_mode": "local_blank_trace",
-            "coarse_y": coarse_y,
-            "refined_y": refined,
-            "shift": refined - coarse_y,
-            "reference_line_height": line_h,
-            "content_top": content_top,
-            "current_ink_onset": onset_y,
-            "anchor_y": anchor_y,
-            "box_top_was_blank": box_top_was_blank,
-            "relocated_from_prior_ink": relocated_from_prior_ink,
-            "relocation_blank_rows": int(relocation_blank_rows),
-            "blank_run_start": int(top + blank_run_start),
-            "blank_run_end": int(top + blank_run_end - 1),
-            "blank_run_height": int(blank_run_end - blank_run_start),
-            "minimum_blank_rows": int(min_blank_rows),
-            "minimum_ink_rows": int(min_ink_rows),
-            "safety_pixels": int(safety),
-            "configured_safety_pixels": int(configured_safety),
-            "blank_threshold": round(float(blank_threshold), 6),
-            "ink_threshold": round(float(ink_threshold), 6),
-            "threshold": threshold,
-            "search_top": top,
-            "search_bottom": bottom,
-            "analysis_x0": x0,
-            "analysis_x1": x1,
-            "preceding_gap_hint": preceding_gap_hint,
-        }
-
-    # Extremely dense dictionaries can genuinely have no stable run of blank
-    # rows. Preserve the local-valley fallback while allowing an explicit
-    # compatibility refiner to own the final geometry adapter.
-    refine_dense = fallback_refiner or refine_separator_y
-    refined, legacy = refine_dense(
-        gray, coarse_y, line_h, settings,
-        pixel_scale=pixel_scale,
-        lower_bound=lower_bound,
-    )
-    if legacy.get("reason") == "bounded_low_ink_valley" and legacy.get("valley_end") is not None:
-        valley_end = int(legacy["valley_end"])
-        refined = min(max(lower_bound, onset_y - safety), valley_end)
-        legacy["refined_y"] = int(refined)
-        legacy["shift"] = int(refined) - int(coarse_y)
-        legacy["reason"] = "dense_valley_fallback_bottom_bias"
-    legacy["adaptive_mode"] = "dense_fallback"
-    legacy["current_ink_onset"] = int(onset_y)
-    legacy["anchor_y"] = int(anchor_y)
-    legacy["box_top_was_blank"] = bool(box_top_was_blank)
-    legacy["relocated_from_prior_ink"] = bool(relocated_from_prior_ink)
-    legacy["relocation_blank_rows"] = int(relocation_blank_rows)
-    legacy["minimum_blank_rows"] = int(min_blank_rows)
-    legacy["minimum_ink_rows"] = int(min_ink_rows)
-    legacy["safety_pixels"] = int(safety)
-    legacy["configured_safety_pixels"] = int(configured_safety)
-    legacy["blank_threshold"] = round(float(blank_threshold), 6)
-    legacy["ink_threshold"] = round(float(ink_threshold), 6)
-    legacy["preceding_gap_hint"] = preceding_gap_hint
-    return int(refined), legacy
+    return _cjk_recovery.refine_separator_y_adaptive(_cjk_recovery_deps(), gray, coarse_y, reference_line_height, settings, pixel_scale=pixel_scale, lower_bound=lower_bound, content_top=content_top, preceding_gap_hint=preceding_gap_hint, fallback_refiner=fallback_refiner)
 
 
 def refine_first_content_y(
@@ -4501,84 +2841,8 @@ def refine_first_content_y(
     choose the first Y at which printed ink persists for several consecutive
     rows.  This follows the user's requested "first continuous-ink Y" rule.
     """
-    if not settings.paddle_refine_separator_y or gray.size == 0:
-        return int(coarse_y), {"enabled": False, "reason": "disabled"}
-    height, width = gray.shape[:2]
-    coarse_y = int(min(height - 1, max(lower_bound, coarse_y)))
-    line_height = max(2, int(line_height))
-    search_ratio = max(0.05, min(0.80, float(settings.paddle_separator_search_ratio)))
-    radius = max(2, round(line_height * search_ratio))
-    top = max(int(lower_bound), coarse_y - radius)
-    # The coarse marker is normally OCR-top minus row padding, not the visual
-    # centre of the glyphs. Give the downward side more room so the sustained
-    # ink onset is fully visible even when OCR's box starts a few pixels early.
-    bottom = min(height - 1, coarse_y + max(radius, line_height // 2))
-    if bottom <= top:
-        return coarse_y, {"enabled": True, "reason": "empty_search"}
+    return _cjk_recovery.refine_first_content_y(_cjk_recovery_deps(), gray, coarse_y, line_height, settings, pixel_scale=pixel_scale, lower_bound=lower_bound)
 
-    x0, x1 = _separator_analysis_x_bounds(width, settings, pixel_scale)
-    roi = gray[top:bottom + 1, x0:x1]
-    threshold = _otsu_threshold(roi)
-    ink = roi <= threshold
-    if ink.shape[0] >= 3 and ink.shape[1] >= 3:
-        rule_columns = ink.mean(axis=0) >= 0.72
-        if rule_columns.any():
-            ink = ink.copy()
-            ink[:, rule_columns] = False
-    row_ink = ink.mean(axis=1).astype(np.float64)
-
-    # A row is "ink-active" when it contains more than a few quantized dark
-    # pixels. Requiring a short sustained run rejects isolated dust/antialiasing.
-    quantization = 1.0 / max(1, ink.shape[1])
-    positive = row_ink[row_ink > 0]
-    local_low = float(np.percentile(positive, 20)) if positive.size else 0.0
-    active_threshold = max(quantization * 3.0, min(0.004, local_low * 0.55 if local_low else 0.002))
-    active = row_ink >= active_threshold
-    min_run = max(2, round(max(1, settings.paddle_separator_band_radius) * pixel_scale) + 1)
-    runs = [(a, b) for a, b in _true_runs(active) if (b - a) >= min_run]
-
-    # Prefer the first sustained run whose centre is not implausibly far above
-    # the OCR top. This still catches accents at the top of the headword line.
-    onset = None
-    coarse_local = coarse_y - top
-    for start, end in runs:
-        if end >= max(0, coarse_local - max(2, line_height // 3)):
-            onset = start
-            break
-    if onset is None:
-        refined = coarse_y
-        reason = "no_sustained_ink_keep_coarse"
-    else:
-        ink_onset = int(top + onset)
-        # A separator should mark the whitespace immediately *before* the first
-        # entry, not touch the top stroke/accent of the glyph.  Keep a small
-        # scale-aware clearance above the sustained-ink onset while respecting
-        # the header/lower bound.
-        clearance = max(
-            2,
-            round(
-                max(1.0, line_height * 0.12)
-                + max(0, settings.row_padding) * 0.35 * pixel_scale
-            ),
-        )
-        refined = max(int(lower_bound), ink_onset - clearance)
-        reason = "whitespace_before_first_sustained_ink"
-
-    return refined, {
-        "enabled": True,
-        "reason": reason,
-        "coarse_y": coarse_y,
-        "refined_y": refined,
-        "shift": refined - coarse_y,
-        "search_top": top,
-        "search_bottom": bottom,
-        "line_height": line_height,
-        "threshold": threshold,
-        "active_ink_threshold": round(float(active_threshold), 6),
-        "minimum_active_run": min_run,
-        "analysis_x0": x0,
-        "analysis_x1": x1,
-    }
 
 
 def _header_cutoff(gray: np.ndarray, settings: AppSettings, ratio: float) -> int:
@@ -4802,6 +3066,54 @@ def _ordinary_strong_edge_visual_rescue(
     )
 
 
+def _headword_filter_deps() -> _headword_filter.HeadwordFilterDeps:
+    """Resolve original OCR filter patch seams and dictionaries at call time."""
+    return _headword_filter.HeadwordFilterDeps(
+        evaluate_headword_filter_rules=evaluate_headword_filter_rules,
+        _headword_script_compatibility=_headword_script_compatibility,
+        _is_chinese_ocr=_is_chinese_ocr,
+        _configured_symbol_inventory=_configured_symbol_inventory,
+        _is_single_cjk_ideograph=_is_single_cjk_ideograph,
+        group_ocr_records=group_ocr_records,
+        _repair_split_headword_lines=_repair_split_headword_lines,
+        _repair_wrapped_headword_structure=_repair_wrapped_headword_structure,
+        _repair_multiline_headword_state_machine=_repair_multiline_headword_state_machine,
+        _compile_patterns=_compile_patterns,
+        parse_headword_text=parse_headword_text,
+        _looks_like_marker_noise_lemma=_looks_like_marker_noise_lemma,
+        _ink_ratio=_ink_ratio,
+        _leading_box=_leading_box,
+        detect_image_separator_candidates=detect_image_separator_candidates,
+        match_ocr_lines_to_image_boundaries=match_ocr_lines_to_image_boundaries,
+        _trusted_visual_marker_lanes=_trusted_visual_marker_lanes,
+        _detect_visual_entry_markers=_detect_visual_entry_markers,
+        _match_visual_entry_markers_to_lines=_match_visual_entry_markers_to_lines,
+        _parse_visual_configured_symbol_line=_parse_visual_configured_symbol_line,
+        _cjk_visual_projection_runs=_cjk_visual_projection_runs,
+        _cjk_right_context_metrics=_cjk_right_context_metrics,
+        _cjk_right_context_features=_cjk_right_context_features,
+        _cjk_candidate_right_context_metrics=_cjk_candidate_right_context_metrics,
+        _cjk_candidate_right_context_features=_cjk_candidate_right_context_features,
+        _cjk_word_for_visual_run=_cjk_word_for_visual_run,
+        _recover_oversized_cjk_ocr_records=_recover_oversized_cjk_ocr_records,
+        refine_separator_y=refine_separator_y,
+        refine_separator_y_adaptive=refine_separator_y_adaptive,
+        refine_first_content_y=refine_first_content_y,
+        _header_cutoff=_header_cutoff,
+        _accepted_cjk_row_for_visual_run=_accepted_cjk_row_for_visual_run,
+        _selected_tail_structure_evidence=_selected_tail_structure_evidence,
+        _ordinary_visual_rescue_thresholds=_ordinary_visual_rescue_thresholds,
+        _ordinary_strong_edge_visual_rescue=_ordinary_strong_edge_visual_rescue,
+        _annotate_peer_typography_matches=_annotate_peer_typography_matches,
+        _BUNDLED_PROFILE=_BUNDLED_PROFILE,
+        _VERIFIED_OVERSIZED_CJK_RECOVERIES=_VERIFIED_OVERSIZED_CJK_RECOVERIES,
+        Entry=Entry,
+        load_dictionary_profile=load_dictionary_profile,
+        leading_relation_label=leading_relation_label,
+        starts_with_internal_article_symbol=starts_with_internal_article_symbol,
+    )
+
+
 def filter_headword_records(
     records: list[OCRRecord],
     band: Image.Image,
@@ -4822,1119 +3134,18 @@ def filter_headword_records(
     part-of-speech label. Size, ink density/boldness, special symbols and the
     gap before a line remain fallback evidence for entries without a POS label.
     """
-    refine_y = separator_y_refiner or refine_separator_y
-    if profile is None and _is_chinese_ocr(settings):
-        # Backward-compatible direct API behavior: before v2.10 Chinese parsing
-        # was selected from OCR language alone. The full application pipeline
-        # passes an explicit layout Profile, but low-level callers/tests that do
-        # not pass one should keep the historical bracket/single-character mode.
-        active_profile = load_dictionary_profile(
-            preset="cjk_bracket_display", language=settings.ocr_language,
-        )
-    else:
-        active_profile = profile or _BUNDLED_PROFILE
-    patterns = _compile_patterns(settings, active_profile)
-    _headword_pattern, special_pattern, _pos_pattern = patterns
-    # Merge first, then actively repair the special case where OCR split a
-    # left-edge bold lemma from its right-side gender/POS fragments.
-    lines = group_ocr_records([record for record in records if record.text], settings.paddle_line_merge_y_ratio)
-    # All visible/profile pixel settings are literal original-image pixels.
-    # OCR engines may resize internally, but OCR boxes are mapped back to this
-    # full-resolution band before candidate filtering.
-    pixel_scale = max(0.01, float(pixel_scale)) if pixel_scale is not None else 1.0
-    runtime_width = max(1, band.width)
-    row_padding = int(settings.row_padding)
-    character_height = int(settings.character_height)
-    row_height = max(1, character_height + row_padding)
-    left_limit = round(
-        (settings.paddle_band_left_margin + settings.paddle_left_tolerance)
-        * pixel_scale
-    )
-    lines = _repair_split_headword_lines(lines, settings, left_limit, patterns)
-    lines = _repair_wrapped_headword_structure(lines, settings, left_limit, patterns)
-    lines = _repair_multiline_headword_state_machine(lines, settings, left_limit, patterns)
-    lines = [line for line in lines if line.confidence >= settings.paddle_rec_score_threshold]
-    if not lines:
-        return [], []
-
-    gray = np.asarray(ImageOps.grayscale(band), dtype=np.uint8)
-    separator_gray = (
-        np.asarray(ImageOps.grayscale(separator_band), dtype=np.uint8)
-        if separator_band is not None
-        else gray
-    )
-    heights = np.asarray([line.box[3] - line.box[1] for line in lines], dtype=float)
-    median_height = max(1.0, float(np.median(heights)))
-
-    # Profile/OCR tuning distances are direct full-resolution image pixels.
-    gap_threshold = row_height * settings.paddle_gap_ratio
-    header_cutoff = _header_cutoff(gray, settings, pixel_scale)
-
-    # Independent image-only separator candidates.  OCR lines and boundaries
-    # are paired with a mutual-nearest rule, so the image validates OCR geometry
-    # and OCR in turn validates which blank-to-ink transitions are actual entry
-    # candidates.  Pages without stable whitespace simply get no matches.
-    image_separator_candidates = detect_image_separator_candidates(
-        separator_gray,
-        max(2, round(median_height)),
-        settings,
+    return _headword_filter.filter_headword_records(
+        _headword_filter_deps(),
+        records, band, source_top, source_column_x, settings,
+        separator_band=separator_band,
+        user_rules=user_rules,
+        engine_name=engine_name,
+        profile=profile,
         pixel_scale=pixel_scale,
-        lower_bound=header_cutoff,
-    )
-    image_boundary_matches = match_ocr_lines_to_image_boundaries(
-        lines, image_separator_candidates, max(2, round(median_height))
+        peer_typography_annotator=peer_typography_annotator,
+        separator_y_refiner=separator_y_refiner,
     )
 
-    parser_controls = int(
-        getattr(settings, "profile_parser_controls_version", 0) or 0
-    ) >= 1
-    marker_prefix_enabled = (
-        bool(getattr(settings, "profile_allow_marker_prefix", False))
-        if parser_controls else active_profile.uses_parser("cjk_marker_pinyin")
-    )
-    bracket_symbol_enabled = (
-        bool(getattr(settings, "profile_cjk_allow_bracketed_headword", True))
-        if parser_controls else active_profile.uses_parser("cjk_bracketed")
-    )
-    symbol_inventory = _configured_symbol_inventory(settings, active_profile)
-    template_roles = {
-        str(sample.get("role") or "")
-        for sample in symbol_inventory.get("visual_templates", [])
-        if isinstance(sample, dict)
-    }
-    visual_symbol_enabled = bool(
-        symbol_inventory.get("enabled")
-        and symbol_inventory.get("visual_rescue")
-        and (
-            (
-                marker_prefix_enabled
-                and (
-                    symbol_inventory.get("entry_markers")
-                    or "entry_marker" in template_roles
-                )
-            )
-            or (
-                bracket_symbol_enabled
-                and (
-                    symbol_inventory.get("bracket_openers")
-                    or "bracket_open" in template_roles
-                )
-            )
-        )
-    )
-    trusted_visual_lanes = (
-        _trusted_visual_marker_lanes(
-            lines,
-            symbol_inventory,
-            median_height,
-        )
-        if visual_symbol_enabled else {}
-    )
-    visual_entry_markers = (
-        _detect_visual_entry_markers(
-            gray,
-            median_height,
-            left_limit,
-            lower_bound=header_cutoff,
-            inventory=symbol_inventory,
-            trusted_lanes=trusted_visual_lanes,
-        )
-        if visual_symbol_enabled else []
-    )
-    visual_marker_matches = _match_visual_entry_markers_to_lines(
-        lines, visual_entry_markers, median_height,
-    )
-
-    # Estimate a page-local reference density from leading text portions, not
-    # from the whole line (which often mixes bold lemma with normal definition).
-    leading_boxes: list[tuple[int, int, int, int]] = []
-    parses: list[HeadwordParse | None] = []
-    for line_index, line in enumerate(lines):
-        parsed = parse_headword_text(line.text, settings, patterns, active_profile)
-        visual_marker = visual_marker_matches.get(line_index)
-        if visual_marker is not None:
-            expected_stages = (
-                {"cjk_marker_pinyin", "cjk_visual_marker_rescue"}
-                if visual_marker.get("role") == "entry_marker"
-                else {
-                    "chinese_bracketed_headword",
-                    "chinese_open_bracket_headword",
-                    "cjk_visual_bracket_rescue",
-                }
-            )
-            if parsed is None or parsed.parser_stage not in expected_stages:
-                rescued = _parse_visual_configured_symbol_line(
-                    line.text,
-                    visual_marker,
-                    settings,
-                    active_profile,
-                )
-                if rescued is not None:
-                    parsed = rescued
-        parses.append(parsed)
-        leading_boxes.append(
-            _leading_box(line, parsed.match_end if parsed else min(12, len(line.text)))
-        )
-    densities = np.asarray([_ink_ratio(gray, box) for box in leading_boxes], dtype=float)
-    positive_densities = densities[densities > 0]
-    median_density = max(1e-6, float(np.median(positive_densities)) if positive_densities.size else 1e-6)
-
-    diagnostics: list[dict[str, Any]] = []
-    accepted: list[tuple[float, Entry]] = []
-    previous_bottom = header_cutoff
-
-    for index, line in enumerate(lines):
-        parsed = parses[index]
-        image_boundary = image_boundary_matches.get(index)
-        visual_entry_marker = visual_marker_matches.get(index)
-        height_ratio = heights[index] / median_height
-        boldness_ratio = densities[index] / median_density
-        x0, y0, _, y1 = line.box
-        at_left = bool(x0 <= left_limit or visual_entry_marker is not None)
-        below_header = y0 >= header_cutoff
-        special = bool(
-            special_pattern.search(line.text) or visual_entry_marker is not None
-        )
-        internal_symbol = starts_with_internal_article_symbol(line.text, active_profile)
-        relation_label = leading_relation_label(line.text, active_profile)
-        rule_result = evaluate_headword_filter_rules(
-            user_rules or [],
-            raw_lemma=parsed.raw if parsed else "",
-            normalized_lemma=parsed.normalized if parsed else "",
-            line_text=line.text,
-            pos_text=parsed.pos_text if parsed else "",
-        )
-        script_compatible, leading_script = _headword_script_compatibility(
-            settings, parsed
-        )
-        has_pos = bool(parsed and parsed.has_pos and not rule_result["pos_excluded"])
-        has_inflection = bool(parsed and parsed.has_inflection)
-        tail_evidence, tail_evidence_features = _selected_tail_structure_evidence(
-            settings,
-            parsed,
-            pos_allowed_by_rules=not bool(rule_result["pos_excluded"]),
-        )
-        selected_pos = "pos" in tail_evidence
-        selected_inflection = "inflection" in tail_evidence
-        selected_variant = "variant" in tail_evidence
-        selected_pronunciation = "pronunciation" in tail_evidence
-        selected_descriptor = "descriptor" in tail_evidence
-        cjk_marker_prefixed = bool(
-            parsed and parsed.descriptor_text == "cjk_marker_pinyin"
-        )
-        cjk_single_visual = bool(
-            _is_chinese_ocr(settings)
-            and parsed
-            and _is_single_cjk_ideograph(parsed.normalized)
-            and parsed.descriptor_text != "chinese_bracketed_headword"
-            and not cjk_marker_prefixed
-        )
-        parser_controls = int(
-            getattr(settings, "profile_parser_controls_version", 0) or 0
-        ) >= 1
-        cjk_profile_active = bool(
-            getattr(active_profile, "family", "") == "cjk_visual"
-            or getattr(active_profile, "key", "") == "cjk_visual"
-            or parser_controls
-        )
-        cjk_bracketed = bool(
-            cjk_profile_active
-            and parsed
-            and parsed.descriptor_text == "chinese_bracketed_headword"
-        )
-        cjk_allow_single = bool(
-            getattr(settings, "profile_cjk_allow_single_headword", True)
-        )
-        cjk_allow_bracketed = bool(
-            getattr(settings, "profile_cjk_allow_bracketed_headword", True)
-        )
-        cjk_require_left_edge = bool(
-            getattr(settings, "profile_cjk_require_left_edge", True)
-        )
-        cjk_brackets_in_body = bool(
-            getattr(settings, "profile_cjk_brackets_in_body", False)
-        )
-        cjk_require_visual_evidence = bool(
-            getattr(settings, "profile_cjk_require_visual_evidence", False)
-        )
-        # OCR sometimes merges a large single-character head with a small
-        # pronunciation/variant fragment. The generic parser may still extract
-        # a one-Han lemma from that merged line; treat it as the same visual
-        # candidate family instead of requiring the dedicated parser stage.
-        cjk_at_left = bool(
-            at_left
-            or (cjk_single_visual and x0 <= max(left_limit, round(band.width * 0.18)))
-        )
-        # A single Han glyph is intentionally *not* treated as a structural
-        # descriptor.  Its acceptance must come from strong visual prominence
-        # (large display glyph) rather than the mere fact that it is one CJK
-        # character.  Bracketed Chinese compounds remain structural cues.
-        has_descriptor = bool(parsed and parsed.has_descriptor and not cjk_single_visual)
-        if cjk_single_visual:
-            selected_descriptor = False
-            tail_evidence = tuple(
-                name for name in tail_evidence if name != "descriptor"
-            )
-        internal_locution = bool(
-            parsed and parsed.descriptor_text in {"parallel_gloss", "parallel_gloss_ocr"}
-        )
-        large = height_ratio >= settings.paddle_height_ratio
-        bold = boldness_ratio >= settings.paddle_boldness_ratio
-        preceding_gap = max(0, y0 - previous_bottom)
-        separated = preceding_gap >= gap_threshold
-        leading_record_height_ratio = height_ratio
-        leading_record: OCRRecord | None = None
-        if line.records:
-            leading_record = min(line.records, key=lambda record: (record.box[0], record.box[1]))
-            leading_record_height_ratio = (
-                leading_record.box[3] - leading_record.box[1]
-            ) / median_height
-
-        # A child produced by _recover_oversized_cjk_ocr_records() has already
-        # passed a stricter image-level proof than the generic single-CJK gate:
-        # one pathological giant OCR box contained multiple physically separate
-        # oversized glyph runs, and this exact run was locally re-OCRed as one
-        # Han headword.  Do not ask that child to prove "large" a second time
-        # against the OCR-line median.  On pages with several consecutive large
-        # heads that median can be inflated by the recovered children themselves,
-        # which previously made real heads appear ordinary-sized and unchecked.
-        cjk_oversized_recovery = bool(
-            cjk_single_visual
-            and leading_record is not None
-            and str(getattr(leading_record, "recovery", "") or "")
-            in _VERIFIED_OVERSIZED_CJK_RECOVERIES
-        )
-
-        cjk_candidate_right_context: dict[str, Any] | None = None
-        cjk_candidate_right_sparse = False
-        if (
-            cjk_single_visual
-            and cjk_allow_single
-            and cjk_at_left
-            and leading_record is not None
-            and bool(getattr(settings, "profile_cjk_right_context_enabled", True))
-        ):
-            cjk_candidate_right_context = _cjk_candidate_right_context_metrics(
-                gray,
-                leading_record.box,
-                median_height,
-                settings,
-                header_cutoff=header_cutoff,
-            )
-            # Candidate-centered sparsity is allowed to rescue a missed visual
-            # projection only when the same X-region contains ordinary body ink
-            # elsewhere on the page.  This prevents an all-white synthetic/empty
-            # region from becoming positive evidence by itself.
-            cjk_candidate_right_sparse = bool(
-                cjk_candidate_right_context.get("sparse")
-                and cjk_candidate_right_context.get("candidate_baseline_supported")
-            )
-
-        # Structure carries most of the evidence. POS is deliberately stronger
-        # than boldness because body text can also be bold (ANT., FAM., etc.).
-        tail_controls_active = int(
-            getattr(settings, "profile_tail_structure_version", 0) or 0
-        ) >= 1
-        numbered_prefix_evidence = False
-        if parser_controls and bool(
-            getattr(settings, "profile_allow_numbered_prefix", False)
-        ):
-            prefix_pattern = (
-                active_profile.prefix_regex
-                or r"^\s*\d{1,4}(?:\s*[.．]\s*|\s+)"
-            )
-            try:
-                numbered_prefix_evidence = bool(
-                    re.match(prefix_pattern, line.text, flags=re.UNICODE)
-                )
-            except re.error:
-                numbered_prefix_evidence = False
-        configured_marker_evidence = bool(
-            marker_prefix_enabled
-            and (
-                visual_entry_marker is not None
-                or special_pattern.search(line.text)
-            )
-        )
-        front_structure_cue = bool(
-            numbered_prefix_evidence
-            or configured_marker_evidence
-            or cjk_marker_prefixed
-        )
-        tail_structure_cue = bool(tail_evidence)
-
-        score = (
-            (2.0 if parsed else 0.0)
-            + (2.0 if (cjk_at_left if cjk_single_visual else at_left) else 0.0)
-            + (3.0 if selected_pos else 0.0)
-            + (2.0 if selected_inflection else 0.0)
-            + (1.5 if selected_variant else 0.0)
-            + (1.5 if selected_pronunciation else 0.0)
-            + (3.0 if selected_descriptor else 0.0)
-            + (1.0 if front_structure_cue else 0.0)
-            + (0.75 if large else 0.0)
-            + (1.0 if bold else 0.0)
-            + (0.5 if separated else 0.0)
-            + (0.75 if cjk_candidate_right_sparse else 0.0)
-        )
-        if tail_controls_active:
-            structural_cue = tail_structure_cue or front_structure_cue
-        else:
-            structural_cue = has_pos or has_inflection or has_descriptor or special
-        visual_cue = large or bold or separated
-        fallback_cue = structural_cue or visual_cue
-        # Character dictionaries use oversized single glyphs as entry heads.
-        # Their size contrast is much stronger than ordinary bold body text, so
-        # use a dedicated gate rather than lowering the global candidate score.
-        cjk_single_sparse_context_rescue = bool(
-            cjk_single_visual
-            and cjk_candidate_right_sparse
-            and cjk_at_left
-            and leading_record_height_ratio >= 0.72
-            and (
-                separated
-                or bool(
-                    parsed
-                    and parsed.parser_stage in {
-                        "cjk_single_with_pinyin",
-                        "chinese_single_character_with_variant",
-                    }
-                )
-                or boldness_ratio >= 0.92
-            )
-        )
-        cjk_single_prominent = bool(
-            cjk_single_visual
-            and (
-                cjk_oversized_recovery
-                or leading_record_height_ratio >= 1.45
-                or (
-                    leading_record_height_ratio >= 1.28
-                    and boldness_ratio >= max(1.08, settings.paddle_boldness_ratio * 0.95)
-                    and separated
-                )
-                or cjk_single_sparse_context_rescue
-            )
-        )
-        looks_like_continuation = bool(parsed and parsed.looks_like_continuation)
-        marker_noise = _looks_like_marker_noise_lemma(parsed)
-        visual_rescue_thresholds = _ordinary_visual_rescue_thresholds(settings)
-        ordinary_strong_edge_visual_rescue = _ordinary_strong_edge_visual_rescue(
-            settings,
-            parsed,
-            at_left=at_left,
-            below_header=below_header,
-            boldness_ratio=boldness_ratio,
-            height_ratio=height_ratio,
-            confidence=line.confidence,
-            looks_like_continuation=looks_like_continuation,
-            marker_noise=marker_noise,
-        )
-        # For saved explicit Profiles the old diagnostic/fusion feature must
-        # describe the same visible rescue decision, not a second hidden gate.
-        strong_visual = (
-            ordinary_strong_edge_visual_rescue
-            if tail_controls_active
-            else bool(
-                parsed
-                and len(parsed.normalized.strip("-")) >= 3
-                and at_left
-                and below_header
-                and boldness_ratio >= max(1.25, settings.paddle_boldness_ratio * 1.08)
-                and height_ratio >= 0.92
-            )
-        )
-        # "普通左缘短词" always means left-edge. The optional
-        # relaxation applies only to the explicitly CJK structural channels.
-        if cjk_single_visual or cjk_bracketed:
-            position_ok = (
-                (cjk_at_left if cjk_single_visual else at_left)
-                if cjk_require_left_edge else True
-            )
-        else:
-            position_ok = at_left
-        base_eligible = bool(
-            parsed
-            and parsed.normalized
-            and below_header
-            and position_ok
-            and script_compatible
-        )
-        normalized_line_text = unicodedata.normalize(
-            "NFKC", str(line.text or "")
-        ).lstrip()
-        configured_bracket_openers = tuple(
-            str(symbol)
-            for symbol in symbol_inventory.get("bracket_openers", ())
-            if str(symbol)
-        )
-        explicit_bracket_symbol = next(
-            (
-                symbol for symbol in configured_bracket_openers
-                if symbol in normalized_line_text[:24]
-            ),
-            "",
-        )
-        cjk_bracket_explicit_ocr = bool(
-            cjk_bracketed
-            and explicit_bracket_symbol
-            and parsed is not None
-            and parsed.parser_stage in {
-                "chinese_bracketed_headword",
-                "chinese_open_bracket_headword",
-            }
-        )
-        cjk_bracket_visual_marker = bool(
-            visual_entry_marker is not None
-            and str(visual_entry_marker.get("role") or "") == "bracket_open"
-        )
-        cjk_bracket_visual_supported = bool(
-            cjk_bracket_visual_marker
-            or large
-            or bold
-        )
-        cjk_bracket_extra_required = bool(
-            cjk_bracketed
-            and (
-                cjk_brackets_in_body
-                or (
-                    not cjk_bracket_explicit_ocr
-                    and cjk_require_visual_evidence
-                )
-            )
-        )
-        tail_required = bool(
-            tail_controls_active
-            and getattr(settings, "profile_tail_require_selected", False)
-        )
-        tail_visual_rescue_enabled = bool(
-            tail_controls_active
-            and getattr(settings, "profile_tail_allow_visual_rescue", False)
-        )
-        tail_requirement_ok = bool(
-            not tail_required
-            or tail_structure_cue
-            or front_structure_cue
-            or (
-                tail_visual_rescue_enabled
-                and ordinary_strong_edge_visual_rescue
-            )
-        )
-        ordinary_accept = bool(
-            base_eligible
-            and not cjk_single_visual
-            and (not cjk_bracketed or cjk_allow_bracketed)
-            and (
-                not cjk_bracket_extra_required
-                or cjk_bracket_visual_supported
-            )
-            and not looks_like_continuation
-            and not marker_noise
-            and score >= settings.paddle_min_candidate_score
-            and (
-                tail_requirement_ok
-                if tail_controls_active
-                else (
-                    structural_cue
-                    or not settings.paddle_require_pos_or_symbol
-                    or ordinary_strong_edge_visual_rescue
-                )
-            )
-            and (fallback_cue or not settings.paddle_require_visual_cue)
-        )
-        cjk_single_strong_visual = bool(
-            cjk_single_prominent
-            and (
-                cjk_oversized_recovery
-                or leading_record_height_ratio >= 1.55
-                or (
-                    leading_record_height_ratio >= 1.35
-                    and boldness_ratio >= max(1.12, settings.paddle_boldness_ratio)
-                    and separated
-                )
-                or cjk_single_sparse_context_rescue
-            )
-        )
-        cjk_single_accept = bool(
-            base_eligible
-            and cjk_single_visual
-            and (not cjk_profile_active or cjk_allow_single)
-            and cjk_single_prominent
-            and (
-                not cjk_profile_active
-                or not cjk_require_visual_evidence
-                or cjk_single_strong_visual
-            )
-            and not looks_like_continuation
-            and not marker_noise
-        )
-        # Explicit reject rules win. Explicit accept rules may rescue a parsed,
-        # left-aligned body candidate that fails built-in structural/visual
-        # thresholds, but cannot turn arbitrary OCR noise outside the column
-        # entry zone into a marker.
-        is_headword = bool(
-            base_eligible
-            and not internal_symbol
-            and not relation_label
-            and not internal_locution
-            and not rule_result["rejected"]
-            and (ordinary_accept or cjk_single_accept or rule_result["accepted"])
-        )
-        if is_headword:
-            reject_reason = ""
-        elif internal_symbol:
-            reject_reason = "internal_article_symbol"
-        elif relation_label:
-            reject_reason = "internal_relation_label"
-        elif internal_locution:
-            reject_reason = "internal_locution"
-        elif rule_result["rejected"]:
-            reject_reason = "user_reject_rule"
-        elif not parsed:
-            reject_reason = "lemma_parse_failed"
-        elif not script_compatible:
-            reject_reason = "incompatible_headword_script"
-        elif cjk_profile_active and cjk_single_visual and not cjk_allow_single:
-            reject_reason = "cjk_single_headword_disabled"
-        elif cjk_bracketed and not cjk_allow_bracketed:
-            reject_reason = "cjk_bracketed_headword_disabled"
-        elif cjk_bracket_extra_required and not cjk_bracket_visual_supported:
-            reject_reason = "cjk_bracket_needs_visual_evidence"
-        elif (
-            cjk_profile_active
-            and cjk_single_visual
-            and cjk_require_visual_evidence
-            and cjk_single_prominent
-            and not cjk_single_strong_visual
-        ):
-            reject_reason = "cjk_single_needs_stronger_visual_evidence"
-        elif not position_ok:
-            reject_reason = "not_at_column_left"
-        elif not below_header:
-            reject_reason = "above_header_cutoff"
-        elif looks_like_continuation:
-            reject_reason = "continuation_fragment"
-        elif marker_noise:
-            reject_reason = "marker_glyph_ocr_noise"
-        elif cjk_single_visual and not cjk_single_prominent:
-            reject_reason = "cjk_single_not_visually_prominent"
-        elif tail_controls_active and tail_required and not tail_requirement_ok:
-            reject_reason = "missing_selected_tail_structure"
-        elif settings.paddle_require_pos_or_symbol and not structural_cue:
-            reject_reason = "missing_pos_inflection_descriptor_or_symbol"
-        elif score < settings.paddle_min_candidate_score:
-            reject_reason = "score_below_threshold"
-        elif settings.paddle_require_visual_cue and not fallback_cue:
-            reject_reason = "missing_structure_or_visual_cue"
-        else:
-            reject_reason = "candidate_rejected"
-        coarse_band_y = max(0, y0 - row_padding)
-        if visual_entry_marker is not None:
-            marker_coarse_y = max(
-                0, int(visual_entry_marker["y0"]) - max(1, int(row_padding))
-            )
-            coarse_band_y = min(coarse_band_y, marker_coarse_y)
-        # The first printed entry is a special geometry case: there is no
-        # preceding line and therefore no inter-line whitespace valley. Locate
-        # the first sustained ink row instead of applying the ordinary valley rule.
-        has_prior_content_line = previous_bottom > header_cutoff
-        # Keep refined geometry for a physically verified recovered large head
-        # even when another explicit policy (for example a user reject rule)
-        # leaves it unchecked.  A later manual checkbox selection must promote
-        # the refined separator, not the raw visual-run/OCR top.
-        refine_candidate_geometry = bool(is_headword or cjk_oversized_recovery)
-        if refine_candidate_geometry and not has_prior_content_line:
-            refined_band_y, separator_refinement = refine_first_content_y(
-                separator_gray,
-                coarse_band_y,
-                max(2, round(median_height)),
-                settings,
-                pixel_scale=pixel_scale,
-                lower_bound=header_cutoff,
-            )
-        elif refine_candidate_geometry and _is_chinese_ocr(settings):
-            refined_band_y, separator_refinement = refine_separator_y_adaptive(
-                separator_gray,
-                coarse_band_y,
-                max(2, round(median_height)),
-                settings,
-                pixel_scale=pixel_scale,
-                lower_bound=header_cutoff,
-                content_top=(int(image_boundary.get("ink_onset_y", y0)) if image_boundary else y0),
-                preceding_gap_hint=preceding_gap,
-                fallback_refiner=refine_y,
-            )
-        elif refine_candidate_geometry:
-            refined_band_y, separator_refinement = refine_y(
-                separator_gray,
-                coarse_band_y,
-                max(2, y1 - y0),
-                settings,
-                pixel_scale=pixel_scale,
-                lower_bound=header_cutoff,
-            )
-        else:
-            refined_band_y = coarse_band_y
-            separator_refinement = {"enabled": False, "reason": "candidate_rejected"}
-
-        if refine_candidate_geometry and image_boundary is not None and has_prior_content_line:
-            boundary_y = int(image_boundary.get("y", refined_band_y))
-            previous_refined_y = int(refined_band_y)
-            # The mutually matched image boundary is an independent geometry
-            # observation. Use its lower blank edge as the final separator while
-            # preserving the OCR-only refinement in diagnostics for fallback.
-            refined_band_y = max(header_cutoff, min(separator_gray.shape[0] - 1, boundary_y))
-            separator_refinement = dict(separator_refinement or {})
-            separator_refinement.update({
-                "image_boundary_matched": True,
-                "pre_boundary_refined_y": previous_refined_y,
-                "image_boundary_y": int(boundary_y),
-                "image_boundary_ink_onset_y": int(image_boundary.get("ink_onset_y", boundary_y)),
-                "image_boundary_blank_rows": int(image_boundary.get("blank_rows", 0)),
-                "image_boundary_strength": float(image_boundary.get("strength", 0.0)),
-                "image_boundary_match_method": str(image_boundary.get("match_method", "mutual_nearest_y")),
-                "reason": "ocr_image_boundary_mutual_match",
-                "refined_y": int(refined_band_y),
-                "shift": int(refined_band_y) - int(coarse_band_y),
-            })
-        source_y = source_top + refined_band_y
-        coarse_source_y = source_top + coarse_band_y
-        anchor_band_y = int((separator_refinement or {}).get("anchor_y", coarse_band_y))
-        anchor_source_y = source_top + anchor_band_y
-        word = parsed.normalized if parsed else ""
-        diagnostics.append({
-            "text": line.text,
-            "raw_headword": parsed.raw if parsed else "",
-            "corrected_headword": parsed.corrected_raw if parsed else "",
-            "ocr_parse_text": parsed.parse_text if parsed else line.text,
-            "ocr_repairs": list(dict.fromkeys((list(parsed.ocr_repairs) if parsed else []) + list(line.logical_repairs))),
-            "logical_repairs": list(line.logical_repairs),
-            "normalized_headword": word,
-            # Keep the legacy key for tools that already read v1.4 reports.
-            "extracted": word,
-            "pos_cue": parsed.pos_text if parsed else "",
-            "inflection_cue": parsed.inflection_text if parsed else "",
-            "descriptor_cue": parsed.descriptor_text if parsed else "",
-            "variants": list(parsed.variants) if parsed else [],
-            "usage_cue": parsed.usage_text if parsed else "",
-            "definition_preview": (parsed.definition_text[:160] if parsed else ""),
-            "parser_stage": parsed.parser_stage if parsed else "lemma",
-            "parser_trace": list(parsed.parser_trace) if parsed else ["lemma:failed"],
-            "bug_types": list(parsed.bug_types) if parsed else ["LEMMA_PARSE_FAILED"],
-            "looks_like_continuation": bool(parsed and parsed.looks_like_continuation),
-            "continuation_reason": parsed.continuation_reason if parsed else "",
-            "confidence": round(line.confidence, 6),
-            "box": list(line.box),
-            "source_y": source_y,
-            "coarse_source_y": coarse_source_y,
-            "anchor_source_y": anchor_source_y,
-            "separator_refinement": separator_refinement,
-            "image_boundary_match": dict(image_boundary) if image_boundary is not None else None,
-            "score": round(score, 3),
-            "accepted": is_headword,
-            "reject_reason": reject_reason,
-            "user_rule": {
-                "rejected": bool(rule_result["rejected"]),
-                "accepted": bool(rule_result["accepted"]),
-                "pos_excluded": bool(rule_result["pos_excluded"]),
-                "reject_rule": rule_result["reject_rule"],
-                "accept_rule": rule_result["accept_rule"],
-                "pos_exclude_rule": rule_result["pos_exclude_rule"],
-            },
-            "features": {
-                "at_left": at_left,
-                "below_header": below_header,
-                "has_pos": has_pos,
-                "has_inflection": has_inflection,
-                "has_descriptor": has_descriptor,
-                "structural_cue": structural_cue,
-                "tail_structure_evidence": list(tail_evidence),
-                "tail_structure_required": tail_required,
-                "tail_structure_satisfied": tail_requirement_ok,
-                "front_structure_cue": front_structure_cue,
-                "headword_script_guard_enabled": bool(
-                    int(
-                        getattr(
-                            settings,
-                            "profile_headword_script_guard_version",
-                            0,
-                        )
-                        or 0
-                    ) >= 1
-                    and getattr(
-                        settings,
-                        "profile_headword_script_guard_enabled",
-                        True,
-                    )
-                ),
-                "headword_leading_script": leading_script,
-                "headword_script_compatible": script_compatible,
-                "numbered_prefix_evidence": numbered_prefix_evidence,
-                "configured_marker_evidence": configured_marker_evidence,
-                **tail_evidence_features,
-                "cjk_single_visual": cjk_single_visual,
-                "cjk_oversized_recovery": cjk_oversized_recovery,
-                "cjk_oversized_recovery_kind": (
-                    str(getattr(leading_record, "recovery", "") or "")
-                    if cjk_oversized_recovery and leading_record is not None else ""
-                ),
-                "cjk_at_left": cjk_at_left,
-                "cjk_single_prominent": cjk_single_prominent,
-                "cjk_single_accept": cjk_single_accept,
-                "cjk_single_strong_visual": cjk_single_strong_visual,
-                "cjk_single_sparse_context_rescue": cjk_single_sparse_context_rescue,
-                **_cjk_candidate_right_context_features(
-                    cjk_candidate_right_context
-                ),
-                "cjk_candidate_right_baseline_supported": bool(
-                    cjk_candidate_right_context
-                    and cjk_candidate_right_context.get("candidate_baseline_supported")
-                ),
-                "visual_entry_marker": bool(visual_entry_marker),
-                "visual_headword_symbol": bool(visual_entry_marker),
-                "visual_entry_marker_type": (
-                    str(visual_entry_marker.get("type") or "")
-                    if visual_entry_marker else ""
-                ),
-                "visual_headword_symbol_family": (
-                    str(visual_entry_marker.get("family") or "")
-                    if visual_entry_marker else ""
-                ),
-                "visual_headword_symbol_role": (
-                    str(visual_entry_marker.get("role") or "")
-                    if visual_entry_marker else ""
-                ),
-                "visual_entry_marker_symbol": (
-                    str(visual_entry_marker.get("symbol") or "")
-                    if visual_entry_marker else ""
-                ),
-                "visual_headword_symbol_lane_delta": (
-                    float(visual_entry_marker.get("lane_delta") or 0.0)
-                    if visual_entry_marker else 0.0
-                ),
-                "visual_headword_symbol_lane_source": (
-                    str(visual_entry_marker.get("lane_source") or "")
-                    if visual_entry_marker else ""
-                ),
-                "visual_headword_symbol_lane_anchor_count": (
-                    int(visual_entry_marker.get("lane_anchor_count") or 0)
-                    if visual_entry_marker else 0
-                ),
-                "visual_headword_symbol_lane_tolerance": (
-                    float(visual_entry_marker.get("lane_tolerance") or 0.0)
-                    if visual_entry_marker else 0.0
-                ),
-                "visual_headword_symbol_x0": (
-                    int(visual_entry_marker.get("x0") or 0)
-                    if visual_entry_marker else 0
-                ),
-                "visual_entry_marker_density": (
-                    float(visual_entry_marker.get("density") or 0.0)
-                    if visual_entry_marker else 0.0
-                ),
-                "visual_entry_marker_center_delta": (
-                    float(visual_entry_marker.get("center_delta") or 0.0)
-                    if visual_entry_marker else 0.0
-                ),
-                "visual_marker_template_score": (
-                    float(visual_entry_marker.get("template_score") or 0.0)
-                    if visual_entry_marker else 0.0
-                ),
-                "visual_marker_template_sample_id": (
-                    str(visual_entry_marker.get("template_sample_id") or "")
-                    if visual_entry_marker else ""
-                ),
-                "visual_marker_template_source_page": (
-                    str(visual_entry_marker.get("template_source_page") or "")
-                    if visual_entry_marker else ""
-                ),
-                "cjk_marker_prefixed": cjk_marker_prefixed,
-                "cjk_bracketed": cjk_bracketed,
-                "cjk_bracket_explicit_ocr": cjk_bracket_explicit_ocr,
-                "cjk_bracket_explicit_symbol": explicit_bracket_symbol,
-                "cjk_bracket_visual_marker": cjk_bracket_visual_marker,
-                "cjk_bracket_visual_supported": cjk_bracket_visual_supported,
-                "cjk_bracket_extra_required": cjk_bracket_extra_required,
-                "cjk_allow_single": cjk_allow_single,
-                "cjk_allow_bracketed": cjk_allow_bracketed,
-                "cjk_require_left_edge": cjk_require_left_edge,
-                "strong_visual_fallback": strong_visual,
-                "ordinary_strong_edge_visual_rescue": ordinary_strong_edge_visual_rescue,
-                "visual_rescue_threshold_source": str(
-                    visual_rescue_thresholds["source"]
-                ),
-                "visual_rescue_boldness_threshold": round(
-                    float(visual_rescue_thresholds["boldness"]), 4
-                ),
-                "visual_rescue_height_threshold": round(
-                    float(visual_rescue_thresholds["height"]), 4
-                ),
-                "visual_rescue_confidence_threshold": round(
-                    float(visual_rescue_thresholds["confidence"]), 4
-                ),
-                "visual_rescue_left_tolerance": int(settings.paddle_left_tolerance),
-                "visual_rescue_candidate_score_threshold": round(
-                    float(settings.paddle_min_candidate_score), 4
-                ),
-                "image_boundary_supported": bool(image_boundary is not None),
-                "marker_noise": marker_noise,
-                "ordinary_accept": ordinary_accept,
-                "forced_accept": bool(rule_result["accepted"]),
-                "forced_reject": bool(rule_result["rejected"]),
-                "looks_like_continuation": looks_like_continuation,
-                "has_prior_content_line": has_prior_content_line,
-                "special_symbol": special,
-                "internal_article_symbol": internal_symbol,
-                "internal_relation_label": relation_label,
-                "internal_locution": internal_locution,
-                "height_ratio": round(float(height_ratio), 4),
-                "leading_record_height_ratio": round(float(leading_record_height_ratio), 4),
-                "boldness_ratio": round(float(boldness_ratio), 4),
-                "preceding_gap": round(float(preceding_gap), 2),
-            },
-            "members": [asdict(member) for member in line.records],
-        })
-        if is_headword:
-            accepted.append((score + line.confidence, Entry(
-                word=word, x=source_column_x, y=source_y,
-                confidence=float(line.confidence), ocr_source=engine_name,
-            )))
-        previous_bottom = max(previous_bottom, y1)
-
-    # Chinese character dictionaries frequently mix ordinary-size bracketed
-    # compounds with oversized single-character heads.  Recover the latter from
-    # a left-strip visual projection even when OCR merged the glyph with nearby
-    # pronunciation/variant text or shifted its box slightly to the right.
-    parser_controls = int(
-        getattr(settings, "profile_parser_controls_version", 0) or 0
-    ) >= 1
-    if _is_chinese_ocr(settings) and (
-        not parser_controls
-        or bool(getattr(settings, "profile_cjk_allow_single_headword", True))
-    ):
-        zone_width, visual_runs = _cjk_visual_projection_runs(
-            gray, header_cutoff, settings, pixel_scale
-        )
-        for run_start, run_end in visual_runs:
-            right_context = _cjk_right_context_metrics(
-                gray,
-                (run_start, run_end),
-                zone_width,
-                settings,
-                header_cutoff=header_cutoff,
-            )
-            word, confidence, matched_record = _cjk_word_for_visual_run(
-                records,
-                (run_start, run_end),
-                zone_width,
-                settings,
-                active_profile,
-                right_context,
-            )
-            if not word or matched_record is None:
-                continue
-            coarse_band_y = max(header_cutoff, run_start - row_padding)
-            prior_record_bottom = max(
-                (int(record.box[3]) for record in records if int(record.box[3]) <= run_start),
-                default=header_cutoff,
-            )
-            visual_gap_hint = max(0, run_start - prior_record_bottom)
-            refined_band_y, visual_separator_refinement = refine_separator_y_adaptive(
-                separator_gray,
-                coarse_band_y,
-                max(2, round(median_height)),
-                settings,
-                pixel_scale=pixel_scale,
-                lower_bound=header_cutoff,
-                content_top=run_start,
-                preceding_gap_hint=visual_gap_hint,
-                fallback_refiner=refine_y,
-            )
-            source_y = source_top + refined_band_y
-            visual_anchor_band_y = int((visual_separator_refinement or {}).get("anchor_y", coarse_band_y))
-            visual_anchor_source_y = source_top + visual_anchor_band_y
-            run_center_source = source_top + (run_start + run_end) // 2
-            run_height = max(1, run_end - run_start)
-
-            # If the OCR grammar path already accepted this physical glyph, do
-            # not create a second candidate.  Compare the OCR box with the ink
-            # run rather than comparing separator-marker Y values: the latter
-            # can legitimately differ by 20+ pixels for a large Han glyph.
-            existing_cjk = _accepted_cjk_row_for_visual_run(
-                diagnostics, run_start, run_end, word
-            )
-            if existing_cjk is not None:
-                # The OCR/grammar path has already produced the entry boundary.
-                # The visual run is confirmation/de-duplication evidence only;
-                # it must NOT replace a valid separator with a lower line inside
-                # the same entry (for example between 播 ba and its Bộ:/radical
-                # metadata).  Keep the original marker and store the visual
-                # geometry separately for diagnostics.
-                existing_cjk.setdefault(
-                    "ocr_coarse_source_y", existing_cjk.get("coarse_source_y")
-                )
-                existing_cjk["visual_confirmation_source_y"] = source_y
-                existing_cjk["visual_confirmation_anchor_source_y"] = (
-                    visual_anchor_source_y
-                )
-                existing_cjk["visual_confirmation_separator_refinement"] = (
-                    visual_separator_refinement
-                )
-                features = existing_cjk.setdefault("features", {})
-                features["cjk_visual_projection_confirmed"] = True
-                features["cjk_visual_run_height"] = run_height
-                features["cjk_visual_zone_width"] = zone_width
-                features["cjk_visual_run_start"] = int(run_start)
-                features["cjk_visual_run_end"] = int(run_end)
-                features.update(_cjk_right_context_features(right_context))
-                trace = existing_cjk.setdefault("parser_trace", [])
-                if "chinese_visual_projection_confirmed" not in trace:
-                    trace.append("chinese_visual_projection_confirmed")
-                continue
-
-            # Legacy marker-Y proximity is retained as a second guard for rows
-            # whose OCR box is unavailable in an imported/cache diagnostic.
-            if any(abs(entry.y - source_y) <= max(3, round(run_height * 0.75)) for _rank, entry in accepted):
-                continue
-
-            # Reuse the closest diagnostic row when possible so dual-OCR
-            # alignment sees one candidate rather than an artificial duplicate.
-            nearest: dict[str, Any] | None = None
-            nearest_distance = float("inf")
-            for row in diagnostics:
-                if "meta" in row:
-                    continue
-                box = row.get("box") or []
-                if not isinstance(box, list) or len(box) != 4:
-                    continue
-                row_center_source = source_top + (int(box[1]) + int(box[3])) / 2.0
-                distance = abs(row_center_source - run_center_source)
-                if distance <= run_height * 0.80 and distance < nearest_distance:
-                    nearest = row
-                    nearest_distance = distance
-
-            if nearest is not None:
-                nearest["normalized_headword"] = word
-                nearest["extracted"] = word
-                nearest["accepted"] = True
-                nearest["reject_reason"] = ""
-                nearest["source_y"] = source_y
-                nearest["coarse_source_y"] = source_top + coarse_band_y
-                nearest["anchor_source_y"] = visual_anchor_source_y
-                nearest["separator_refinement"] = visual_separator_refinement
-                context_bonus = 0.75 if right_context.get("sparse") else 0.0
-                nearest["score"] = max(
-                    float(nearest.get("score") or 0.0), 8.0 + context_bonus
-                )
-                features = nearest.setdefault("features", {})
-                features["cjk_visual_projection_rescue"] = True
-                features["cjk_visual_run_height"] = run_height
-                features["cjk_visual_zone_width"] = zone_width
-                features.update(_cjk_right_context_features(right_context))
-                nearest.setdefault("parser_trace", []).append("chinese_visual_projection_rescue")
-                nearest["parser_stage"] = "chinese_visual_projection_rescue"
-            else:
-                diagnostics.append({
-                    "text": matched_record.text,
-                    "raw_headword": word,
-                    "corrected_headword": word,
-                    "ocr_parse_text": matched_record.text,
-                    "ocr_repairs": [],
-                    "logical_repairs": [],
-                    "normalized_headword": word,
-                    "extracted": word,
-                    "pos_cue": "",
-                    "inflection_cue": "",
-                    "descriptor_cue": "chinese_single_character_visual",
-                    "variants": [],
-                    "usage_cue": "",
-                    "definition_preview": "",
-                    "parser_stage": "chinese_visual_projection_rescue",
-                    "parser_trace": ["chinese_visual_projection_rescue"],
-                    "bug_types": [],
-                    "looks_like_continuation": False,
-                    "continuation_reason": "",
-                    "confidence": round(confidence, 6),
-                    "box": list(matched_record.box),
-                    "source_y": source_y,
-                    "coarse_source_y": source_top + coarse_band_y,
-                    "anchor_source_y": visual_anchor_source_y,
-                    "separator_refinement": visual_separator_refinement,
-                    "score": 8.0 + (
-                        0.75 if right_context.get("sparse") else 0.0
-                    ),
-                    "accepted": True,
-                    "reject_reason": "",
-                    "user_rule": {
-                        "rejected": False, "accepted": False, "pos_excluded": False,
-                        "reject_rule": "", "accept_rule": "", "pos_exclude_rule": "",
-                    },
-                    "features": {
-                        "at_left": True,
-                        "below_header": True,
-                        "has_pos": False,
-                        "has_inflection": False,
-                        "has_descriptor": False,
-                        "structural_cue": False,
-                        "cjk_single_visual": True,
-                        "cjk_at_left": True,
-                        "cjk_single_prominent": True,
-                        "cjk_single_accept": True,
-                        "cjk_visual_projection_rescue": True,
-                        "cjk_visual_run_height": run_height,
-                        "cjk_visual_zone_width": zone_width,
-                        **_cjk_right_context_features(right_context),
-                        "strong_visual_fallback": True,
-                        "marker_noise": False,
-                        "ordinary_accept": False,
-                        "forced_accept": False,
-                        "forced_reject": False,
-                        "looks_like_continuation": False,
-                        "has_prior_content_line": True,
-                        "special_symbol": False,
-                        "internal_article_symbol": False,
-                        "internal_relation_label": False,
-                        "internal_locution": False,
-                        "height_ratio": round(run_height / median_height, 4),
-                        "leading_record_height_ratio": round(run_height / median_height, 4),
-                        "boldness_ratio": 0.0,
-                        "preceding_gap": 0.0,
-                    },
-                    "members": [asdict(matched_record)],
-                })
-            accepted.append((8.0 + confidence, Entry(
-                word=word, x=source_column_x, y=source_y,
-                confidence=confidence, ocr_source=engine_name,
-            )))
-
-    accepted.sort(key=lambda item: item[1].y)
-    deduplicated: list[tuple[float, Entry]] = []
-    tolerance = max(2, round(character_height * 0.5))
-    for item in accepted:
-        if deduplicated and item[1].y - deduplicated[-1][1].y <= tolerance:
-            if item[0] > deduplicated[-1][0]:
-                deduplicated[-1] = item
-        else:
-            deduplicated.append(item)
-    annotate_peer = peer_typography_annotator or _annotate_peer_typography_matches
-    peer_typography_match_count = annotate_peer(diagnostics)
-    diagnostics.insert(0, {
-        "meta": {
-            "header_cutoff_band_y": header_cutoff,
-            "_header_cutoff_axis_v": source_top + header_cutoff,
-            "line_count": len(lines),
-            "left_limit_band_x": left_limit,
-            "separator_band_width": int(separator_gray.shape[1]),
-            "separator_roi_width_ratio": float(getattr(settings, "paddle_separator_roi_width_ratio", 60.0)),
-            "image_separator_candidates": image_separator_candidates,
-            "image_separator_match_count": len(image_boundary_matches),
-            "trusted_visual_marker_lanes": trusted_visual_lanes,
-            "visual_marker_candidate_count": len(visual_entry_markers),
-            "peer_typography_match_count": int(peer_typography_match_count),
-            "user_filter_rule_count": len(user_rules or []),
-        }
-    })
-    return [entry for _, entry in deduplicated], diagnostics
 
 
 def _median_and_mad(values: list[float]) -> tuple[float, float]:
@@ -6213,7 +3424,7 @@ def _image_cache_fingerprint(image: Image.Image) -> str:
 
 
 def _cache_signature(image: Image.Image, geometry: "Geometry", settings: AppSettings) -> str:
-    from .paddle_raw_cache_signature import cache_signature
+    from .ocr.paddle_raw_cache_signature import cache_signature
     return cache_signature(
         image, geometry, settings,
         image_fingerprint=_image_cache_fingerprint,
@@ -6331,6 +3542,30 @@ def _apply_alphabetical_warnings_to_entries(
                 break
 
 
+def _ocr_pairing_deps() -> _ocr_pairing.OcrPairingDeps:
+    """Snapshot current monkeypatchable matching operations for this call."""
+    return _ocr_pairing.OcrPairingDeps(
+        _candidate_axis_v=_candidate_axis_v,
+        _candidate_rows=_candidate_rows,
+        _alignment_key=_alignment_key,
+        _lemma_similarity=_lemma_similarity,
+        _orthographic_similarity=_orthographic_similarity,
+        _eligible_alignment_rows=_eligible_alignment_rows,
+        _candidate_pair_score=_candidate_pair_score,
+        _pair_ocr_candidates=_pair_ocr_candidates,
+        _pairs_need_lens=_pairs_need_lens,
+        _make_ocr_pair=_make_ocr_pair,
+        _copy_candidate_to_pair=_copy_candidate_to_pair,
+        _pair_with_lens_candidates=_pair_with_lens_candidates,
+        _engine_quality=_engine_quality,
+        _stable_candidate_id=_stable_candidate_id,
+        _issues_for_pair=_issues_for_pair,
+        _arbitrate_pair=_arbitrate_pair,
+        _apply_pair_engine_position=_apply_pair_engine_position,
+        _agreement_summary=_agreement_summary,
+    )
+
+
 def _alignment_key(word: str) -> str:
     """Return a Unicode-safe OCR alignment key.
 
@@ -6340,46 +3575,24 @@ def _alignment_key(word: str) -> str:
     Preserve all Unicode alphanumeric characters while still discarding
     punctuation/spacing and combining marks.
     """
-    value = unicodedata.normalize("NFKD", word or "")
-    value = "".join(ch for ch in value if not unicodedata.combining(ch))
-    return "".join(ch for ch in value if ch.isalnum()).casefold()
+    return _ocr_pairing._alignment_key(_ocr_pairing_deps(), word)
 
 
 def _lemma_similarity(left: str, right: str) -> float:
-    a = _alignment_key(left)
-    b = _alignment_key(right)
-    if not a and not b:
-        return 1.0
-    if not a or not b:
-        return 0.0
-    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+    return _ocr_pairing._lemma_similarity(_ocr_pairing_deps(), left, right)
 
 
 def _orthographic_similarity(left: str, right: str) -> float:
     """Compare final spellings while preserving meaningful Spanish diacritics."""
-    a = re.sub(r"[^\wáéíóúüñ]+", "", unicodedata.normalize("NFC", left or "").casefold(), flags=re.UNICODE)
-    b = re.sub(r"[^\wáéíóúüñ]+", "", unicodedata.normalize("NFC", right or "").casefold(), flags=re.UNICODE)
-    if not a or not b:
-        return 0.0
-    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+    return _ocr_pairing._orthographic_similarity(_ocr_pairing_deps(), left, right)
 
 
 def _eligible_alignment_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    for item in _candidate_rows(rows):
-        features = item.get("features", {}) or {}
-        # Every left-edge OCR row is retained for v2.0 manual review, even if the
-        # grammar parser rejected it. Accepted candidates are always retained.
-        if item.get("accepted") or features.get("at_left"):
-            result.append(item)
-    return sorted(result, key=lambda x: _candidate_axis_v(x) or 0)
+    return _ocr_pairing._eligible_alignment_rows(_ocr_pairing_deps(), rows)
 
 
 def _candidate_pair_score(p: dict[str, Any], t: dict[str, Any], tolerance: int) -> float:
-    sim = _lemma_similarity(str(p.get("normalized_headword", "")), str(t.get("normalized_headword", "")))
-    dy = abs((_candidate_axis_v(p) or 0) - (_candidate_axis_v(t) or 0))
-    y_score = max(0.0, 1.0 - dy / max(1.0, tolerance * 2.5))
-    return 0.72 * sim + 0.28 * y_score
+    return _ocr_pairing._candidate_pair_score(_ocr_pairing_deps(), p, t, tolerance)
 
 
 def _pair_ocr_candidates(
@@ -6394,79 +3607,12 @@ def _pair_ocr_candidates(
     then matched by a combined lemma-similarity/Y score. This prevents a single
     missing OCR row from shifting every subsequent nearest-Y pairing.
     """
-    paddle = _eligible_alignment_rows(paddle_diagnostics)
-    tess = _eligible_alignment_rows(tess_diagnostics)
-    pkeys = [_alignment_key(str(x.get("normalized_headword", ""))) for x in paddle]
-    tkeys = [_alignment_key(str(x.get("normalized_headword", ""))) for x in tess]
-    matcher = difflib.SequenceMatcher(None, pkeys, tkeys, autojunk=False)
-    paired: list[tuple[dict[str, Any] | None, dict[str, Any] | None, str]] = []
-
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            for offset in range(i2 - i1):
-                paired.append((paddle[i1 + offset], tess[j1 + offset], "sequence_exact"))
-            continue
-        pblock = list(range(i1, i2))
-        tblock = list(range(j1, j2))
-        if tag == "replace" and pblock and tblock:
-            options: list[tuple[float, int, int]] = []
-            for pi in pblock:
-                for tj in tblock:
-                    score = _candidate_pair_score(paddle[pi], tess[tj], tolerance)
-                    dy = abs(
-                        int(_candidate_axis_v(paddle[pi]) or 0)
-                        - int(_candidate_axis_v(tess[tj]) or 0)
-                    )
-                    sim = _lemma_similarity(
-                        str(paddle[pi].get("normalized_headword", "")),
-                        str(tess[tj].get("normalized_headword", "")),
-                    )
-                    # Very similar words may drift a little in Y; dissimilar
-                    # words must be geometrically close to be considered a pair.
-                    if score >= max(0.34, min_similarity * 0.76) and (dy <= tolerance * 2.5 or sim >= max(0.68, min_similarity)):
-                        options.append((score, pi, tj))
-            used_p: set[int] = set(); used_t: set[int] = set()
-            for score, pi, tj in sorted(options, reverse=True):
-                if pi in used_p or tj in used_t:
-                    continue
-                used_p.add(pi); used_t.add(tj)
-                paired.append((paddle[pi], tess[tj], "sequence_y_similar"))
-            for pi in pblock:
-                if pi not in used_p:
-                    paired.append((paddle[pi], None, "sequence_paddle_only"))
-            for tj in tblock:
-                if tj not in used_t:
-                    paired.append((None, tess[tj], "sequence_tesseract_only"))
-        elif tag == "delete":
-            paired.extend((paddle[pi], None, "sequence_paddle_only") for pi in pblock)
-        elif tag == "insert":
-            paired.extend((None, tess[tj], "sequence_tesseract_only") for tj in tblock)
-
-    result = [_make_ocr_pair(p, t, method) for p, t, method in paired]
-    result.sort(key=lambda item: min(
-        int(item.get("paddle_y") or 10**9), int(item.get("tesseract_y") or 10**9)
-    ))
-    return result
+    return _ocr_pairing._pair_ocr_candidates(_ocr_pairing_deps(), paddle_diagnostics, tess_diagnostics, tolerance, min_similarity=min_similarity)
 
 
 def _pairs_need_lens(pairs: list[dict[str, Any]]) -> bool:
     """Return whether the remote third opinion could change/review a decision."""
-    for pair in pairs:
-        pa = pair.get("paddle_accepted") is True
-        ta = pair.get("tesseract_accepted") is True
-        if pair.get("lemma_compare") in {"different", "similar"} and (pa or ta):
-            return True
-        if pair.get("status_compare") == "different":
-            return True
-        if (pa or ta) and (pair.get("paddle_y") is None or pair.get("tesseract_y") is None):
-            return True
-        confidences = [
-            float(value) for value in (pair.get("paddle_conf"), pair.get("tesseract_conf"))
-            if value is not None
-        ]
-        if (pa or ta) and confidences and min(confidences) < 0.80:
-            return True
-    return False
+    return _ocr_pairing._pairs_need_lens(_ocr_pairing_deps(), pairs)
 
 
 def _make_ocr_pair(
@@ -6474,153 +3620,11 @@ def _make_ocr_pair(
     t: dict[str, Any] | None,
     alignment_method: str = "",
 ) -> dict[str, Any]:
-    py = _candidate_axis_v(p)
-    ty = _candidate_axis_v(t)
-    pl = str(p.get("normalized_headword", "")) if p else ""
-    tl = str(t.get("normalized_headword", "")) if t else ""
-    sim = _lemma_similarity(pl, tl) if p and t else 0.0
-    if p and t:
-        if pl and tl and pl.casefold() == tl.casefold():
-            lemma_compare = "same"
-        elif pl and tl and sim >= 0.82:
-            lemma_compare = "similar"
-        elif pl and tl:
-            lemma_compare = "different"
-        else:
-            lemma_compare = "missing_lemma"
-        pa = bool(p.get("accepted")); ta = bool(t.get("accepted"))
-        status_compare = "same" if pa == ta else "different"
-        if lemma_compare == "same" and status_compare == "same":
-            reason = "agree"
-        elif lemma_compare in {"different", "similar"}:
-            reason = "lemma_conflict" if lemma_compare == "different" else "lemma_variant"
-        else:
-            reason = "acceptance_conflict"
-    elif p:
-        lemma_compare = "paddle_only"; status_compare = "paddle_only"; reason = "paddle_only"
-    else:
-        lemma_compare = "tesseract_only"; status_compare = "tesseract_only"; reason = "tesseract_only"
-    return {
-        "paddle_y": py,
-        "paddle_source_x": p.get("source_x") if p else None,
-        "paddle_source_y": p.get("source_y") if p else None,
-        "paddle_coarse_source_x": p.get("coarse_source_x") if p else None,
-        "paddle_coarse_source_y": p.get("coarse_source_y") if p else None,
-        "paddle_anchor_source_x": p.get("anchor_source_x") if p else None,
-        "paddle_anchor_source_y": p.get("anchor_source_y") if p else None,
-        "paddle_coarse_y": (
-            int(p.get("_coarse_axis_v", py)) if p and py is not None else None
-        ),
-        "paddle_anchor_y": (
-            int(p.get("_anchor_axis_v", py)) if p and py is not None else None
-        ),
-        "paddle_separator_refinement": dict(p.get("separator_refinement", {}) or {}) if p else {},
-        "paddle_image_boundary_match": dict(p.get("image_boundary_match", {}) or {}) if p else {},
-        "paddle_box": p.get("box") if p else None,
-        "paddle_conf": p.get("confidence") if p else None,
-        "paddle_accepted": bool(p.get("accepted")) if p else None,
-        "paddle_score": p.get("score") if p else None,
-        "paddle_lemma": pl,
-        "paddle_raw": str(p.get("raw_headword", "")) if p else "",
-        "paddle_corrected": str(p.get("corrected_headword", "")) if p else "",
-        "paddle_pos": str(p.get("pos_cue", "")) if p else "",
-        "paddle_repairs": list(p.get("ocr_repairs", []) or []) if p else [],
-        "paddle_text": str(p.get("text", "")) if p else "",
-        "paddle_reject_reason": str(p.get("reject_reason", "")) if p else "",
-        "paddle_features": dict(p.get("features", {}) or {}) if p else {},
-        "paddle_parser_trace": list(p.get("parser_trace", []) or []) if p else [],
-        "paddle_bug_types": list(p.get("bug_types", []) or []) if p else [],
-        "paddle_alphabetical_warning": str(p.get("alphabetical_warning", "")) if p else "",
-        "tesseract_y": ty,
-        "tesseract_source_x": t.get("source_x") if t else None,
-        "tesseract_source_y": t.get("source_y") if t else None,
-        "tesseract_coarse_source_x": t.get("coarse_source_x") if t else None,
-        "tesseract_coarse_source_y": t.get("coarse_source_y") if t else None,
-        "tesseract_anchor_source_x": t.get("anchor_source_x") if t else None,
-        "tesseract_anchor_source_y": t.get("anchor_source_y") if t else None,
-        "tesseract_coarse_y": (
-            int(t.get("_coarse_axis_v", ty)) if t and ty is not None else None
-        ),
-        "tesseract_anchor_y": (
-            int(t.get("_anchor_axis_v", ty)) if t and ty is not None else None
-        ),
-        "tesseract_separator_refinement": dict(t.get("separator_refinement", {}) or {}) if t else {},
-        "tesseract_image_boundary_match": dict(t.get("image_boundary_match", {}) or {}) if t else {},
-        "tesseract_box": t.get("box") if t else None,
-        "tesseract_conf": t.get("confidence") if t else None,
-        "tesseract_accepted": bool(t.get("accepted")) if t else None,
-        "tesseract_score": t.get("score") if t else None,
-        "tesseract_lemma": tl,
-        "tesseract_raw": str(t.get("raw_headword", "")) if t else "",
-        "tesseract_corrected": str(t.get("corrected_headword", "")) if t else "",
-        "tesseract_pos": str(t.get("pos_cue", "")) if t else "",
-        "tesseract_repairs": list(t.get("ocr_repairs", []) or []) if t else [],
-        "tesseract_text": str(t.get("text", "")) if t else "",
-        "tesseract_reject_reason": str(t.get("reject_reason", "")) if t else "",
-        "tesseract_features": dict(t.get("features", {}) or {}) if t else {},
-        "tesseract_parser_trace": list(t.get("parser_trace", []) or []) if t else [],
-        "tesseract_bug_types": list(t.get("bug_types", []) or []) if t else [],
-        "tesseract_alphabetical_warning": str(t.get("alphabetical_warning", "")) if t else "",
-        "lens_y": None,
-        "lens_source_x": None,
-        "lens_source_y": None,
-        "lens_coarse_y": None,
-        "lens_anchor_y": None,
-        "lens_separator_refinement": {},
-        "lens_image_boundary_match": {},
-        "lens_box": None,
-        "lens_conf": None,
-        "lens_accepted": None,
-        "lens_score": None,
-        "lens_lemma": "",
-        "lens_raw": "",
-        "lens_corrected": "",
-        "lens_pos": "",
-        "lens_repairs": [],
-        "lens_text": "",
-        "lens_reject_reason": "",
-        "lens_features": {},
-        "lens_parser_trace": [],
-        "lens_bug_types": [],
-        "lens_alphabetical_warning": "",
-        "delta_y": (ty - py) if py is not None and ty is not None else None,
-        "lemma_similarity": round(sim, 4) if p and t else "",
-        "lemma_compare": lemma_compare,
-        "status_compare": status_compare,
-        "alignment_method": alignment_method,
-        "reason": reason,
-    }
+    return _ocr_pairing._make_ocr_pair(_ocr_pairing_deps(), p, t, alignment_method=alignment_method)
 
 
 def _copy_candidate_to_pair(pair: dict[str, Any], prefix: str, candidate: dict[str, Any]) -> None:
-    axis_v = _candidate_axis_v(candidate)
-    if axis_v is None:
-        axis_v = 0
-    pair[f"{prefix}_y"] = axis_v
-    pair[f"{prefix}_coarse_y"] = int(candidate.get("_coarse_axis_v", axis_v))
-    pair[f"{prefix}_anchor_y"] = int(candidate.get("_anchor_axis_v", candidate.get("_coarse_axis_v", axis_v)))
-    for suffix in (
-        "source_x", "source_y", "coarse_source_x", "coarse_source_y",
-        "anchor_source_x", "anchor_source_y",
-    ):
-        pair[f"{prefix}_{suffix}"] = candidate.get(suffix)
-    pair[f"{prefix}_box"] = candidate.get("box")
-    pair[f"{prefix}_separator_refinement"] = dict(candidate.get("separator_refinement", {}) or {})
-    pair[f"{prefix}_image_boundary_match"] = dict(candidate.get("image_boundary_match", {}) or {})
-    pair[f"{prefix}_conf"] = candidate.get("confidence")
-    pair[f"{prefix}_accepted"] = bool(candidate.get("accepted"))
-    pair[f"{prefix}_score"] = candidate.get("score")
-    pair[f"{prefix}_lemma"] = str(candidate.get("normalized_headword", ""))
-    pair[f"{prefix}_raw"] = str(candidate.get("raw_headword", ""))
-    pair[f"{prefix}_corrected"] = str(candidate.get("corrected_headword", ""))
-    pair[f"{prefix}_pos"] = str(candidate.get("pos_cue", ""))
-    pair[f"{prefix}_repairs"] = list(candidate.get("ocr_repairs", []) or [])
-    pair[f"{prefix}_text"] = str(candidate.get("text", ""))
-    pair[f"{prefix}_reject_reason"] = str(candidate.get("reject_reason", ""))
-    pair[f"{prefix}_features"] = dict(candidate.get("features", {}) or {})
-    pair[f"{prefix}_parser_trace"] = list(candidate.get("parser_trace", []) or [])
-    pair[f"{prefix}_bug_types"] = list(candidate.get("bug_types", []) or [])
-    pair[f"{prefix}_alphabetical_warning"] = str(candidate.get("alphabetical_warning", ""))
+    return _ocr_pairing._copy_candidate_to_pair(_ocr_pairing_deps(), pair, prefix, candidate)
 
 
 def _pair_with_lens_candidates(
@@ -6630,144 +3634,19 @@ def _pair_with_lens_candidates(
     min_similarity: float,
 ) -> list[dict[str, Any]]:
     """Attach Lens rows to the existing Paddle/Tesseract sequence alignment."""
-    lens_rows = _eligible_alignment_rows(lens_diagnostics)
-    used: set[int] = set()
-    for pair in pairs:
-        base_y_values = [pair.get("paddle_y"), pair.get("tesseract_y")]
-        base_y_values = [int(value) for value in base_y_values if value is not None]
-        if not base_y_values:
-            continue
-        base_y = round(sum(base_y_values) / len(base_y_values))
-        base_words = [str(pair.get("paddle_lemma") or ""), str(pair.get("tesseract_lemma") or "")]
-        options: list[tuple[float, int]] = []
-        for index, candidate in enumerate(lens_rows):
-            if index in used:
-                continue
-            cy = _candidate_axis_v(candidate) or 0
-            lemma = str(candidate.get("normalized_headword", ""))
-            similarity = max((_lemma_similarity(lemma, word) for word in base_words if word), default=0.0)
-            dy = abs(cy - base_y)
-            y_score = max(0.0, 1.0 - dy / max(1.0, tolerance * 2.5))
-            score = 0.72 * similarity + 0.28 * y_score
-            if score >= max(0.34, min_similarity * 0.76) and (dy <= tolerance * 2.5 or similarity >= 0.68):
-                options.append((score, index))
-        if options:
-            _, index = max(options)
-            used.add(index)
-            _copy_candidate_to_pair(pair, "lens", lens_rows[index])
-            pair["lens_alignment_method"] = "sequence_y_similar"
-
-    for index, candidate in enumerate(lens_rows):
-        if index in used:
-            continue
-        pair = _make_ocr_pair(None, None, "sequence_lens_only")
-        _copy_candidate_to_pair(pair, "lens", candidate)
-        pair.update({
-            "lemma_compare": "lens_only",
-            "status_compare": "lens_only",
-            "reason": "lens_only",
-            "lens_alignment_method": "sequence_lens_only",
-        })
-        pairs.append(pair)
-    pairs.sort(key=lambda item: min(
-        int(value) for value in (item.get("paddle_y"), item.get("tesseract_y"), item.get("lens_y"))
-        if value is not None
-    ))
-    return pairs
+    return _ocr_pairing._pair_with_lens_candidates(_ocr_pairing_deps(), pairs, lens_diagnostics, tolerance, min_similarity=min_similarity)
 
 
 def _engine_quality(pair: dict[str, Any], prefix: str) -> float:
-    accepted = pair.get(f"{prefix}_accepted") is True
-    score = float(pair.get(f"{prefix}_score") or 0.0)
-    conf = float(pair.get(f"{prefix}_conf") or 0.0)
-    features = pair.get(f"{prefix}_features", {}) or {}
-    repairs = pair.get(f"{prefix}_repairs", []) or []
-    q = score + 2.0 * conf + (1.0 if accepted else 0.0)
-    if features.get("structural_cue"):
-        q += 1.0
-    if features.get("strong_visual_fallback"):
-        q += 0.35
-    if features.get("peer_typography_match"):
-        q += 0.30
-    boundary = pair.get(f"{prefix}_image_boundary_match", {}) or {}
-    if isinstance(boundary, dict) and boundary:
-        try:
-            boundary_strength = max(
-                0.0, min(1.0, float(boundary.get("strength") or 0.0))
-            )
-        except (TypeError, ValueError):
-            boundary_strength = 0.0
-        # Boundary detection is independent of OCR recognition and parser
-        # semantics. Reward a mutually matched blank->ink transition modestly;
-        # it should break close ties, not overpower a strong semantic mismatch.
-        q += 0.20 + 0.35 * boundary_strength
-    if features.get("forced_accept"):
-        q += 1.2
-    if features.get("forced_reject"):
-        q -= 5.0
-    q -= min(0.9, 0.08 * len(repairs))
-    return q
+    return _ocr_pairing._engine_quality(_ocr_pairing_deps(), pair, prefix)
 
 
 def _stable_candidate_id(column: int, y: int, ptext: str, ttext: str) -> str:
-    # Manual checkbox choices should survive small OCR spelling/bbox changes on
-    # a forced refresh. Dictionary rows are far more than 10 source pixels apart,
-    # so a quantized Y + column is stable without relying on OCR text.
-    qy = int(round(int(y) / 10.0) * 10)
-    return f"c{column+1}-y{qy}"
+    return _ocr_pairing._stable_candidate_id(_ocr_pairing_deps(), column, y, ptext, ttext)
 
 
 def _issues_for_pair(pair: dict[str, Any], chosen: str, needs_review: bool) -> list[str]:
-    issues: list[str] = []
-    reason = str(pair.get("reason", ""))
-    if reason == "paddle_only": issues.append("PADDLE_ONLY")
-    if reason == "tesseract_only": issues.append("TESSERACT_ONLY")
-    if reason == "lens_only": issues.append("LENS_ONLY")
-    if pair.get("lemma_compare") == "different": issues.append("OCR_CONFLICT")
-    elif pair.get("lemma_compare") == "similar": issues.append("OCR_VARIANT")
-    if pair.get("status_compare") == "different": issues.append("ACCEPTANCE_CONFLICT")
-    if pair.get("lens_y") is not None:
-        lens_word = str(pair.get("lens_lemma") or "")
-        other_words = [str(pair.get(f"{engine}_lemma") or "") for engine in ("paddle", "tesseract")]
-        similarities = [_lemma_similarity(lens_word, word) for word in other_words if word]
-        if similarities and max(similarities) < 0.82:
-            issues.append("LENS_DISAGREEMENT")
-    repairs = list(pair.get(f"{chosen}_repairs", []) or []) if chosen else []
-    bug_types = list(pair.get(f"{chosen}_bug_types", []) or []) if chosen else []
-    issues.extend(str(x) for x in bug_types)
-    for repair in repairs:
-        if repair == "MULTILINE_POS" or repair.startswith("MULTILINE_STATE_JOIN"):
-            issues.append("MULTILINE_POS")
-        if repair == "RIGHT_FRAGMENT_ABSORBED":
-            issues.append("SPLIT_OCR_BOX")
-    if repairs:
-        issues.append("OCR_REPAIR")
-    conf = float(pair.get(f"{chosen}_conf") or 0.0) if chosen else 0.0
-    if chosen and conf < 0.80:
-        issues.append("LOW_CONFIDENCE")
-    warning = str(pair.get(f"{chosen}_alphabetical_warning", "")) if chosen else ""
-    if warning:
-        issues.append("ALPHABETICAL_WARNING")
-    reject_reason = str(pair.get(f"{chosen}_reject_reason", "")) if chosen else ""
-    reject_map = {
-        "lemma_parse_failed": "LEMMA_PARSE_FAILED",
-        "missing_pos_inflection_descriptor_or_symbol": "MISSING_STRUCTURE",
-        "continuation_fragment": "CONTINUATION_FRAGMENT",
-        "marker_glyph_ocr_noise": "MARKER_GLYPH_NOISE",
-        "internal_article_symbol": "INTERNAL_ARTICLE_STRUCTURE",
-        "internal_relation_label": "INTERNAL_ARTICLE_STRUCTURE",
-        "score_below_threshold": "LOW_PARSER_SCORE",
-        "not_at_column_left": "NOT_AT_LEFT",
-        "internal_locution": "INTERNAL_LOCUTION",
-    }
-    if reject_reason in reject_map:
-        issues.append(reject_map[reject_reason])
-    score = float(pair.get(f"{chosen}_score") or 0.0) if chosen else 0.0
-    if chosen and score < 5.5:
-        issues.append("LOW_PARSER_SCORE")
-    if needs_review:
-        issues.append("NEEDS_REVIEW")
-    return list(dict.fromkeys(issues))
+    return _ocr_pairing._issues_for_pair(_ocr_pairing_deps(), pair, chosen, needs_review)
 
 
 def _arbitrate_pair(
@@ -6778,368 +3657,7 @@ def _arbitrate_pair(
     *,
     geometry: "Geometry" | None = None,
 ) -> dict[str, Any]:
-    has_p = pair.get("paddle_y") is not None
-    has_t = pair.get("tesseract_y") is not None
-    has_l = pair.get("lens_y") is not None
-    lens_can_vote = str(settings.paddle_lens_mode or "off").lower() != "diagnostic"
-    pq = _engine_quality(pair, "paddle") if has_p else -999.0
-    tq = _engine_quality(pair, "tesseract") if has_t else -999.0
-    lq = _engine_quality(pair, "lens") if has_l else -999.0
-    pa = pair.get("paddle_accepted") is True
-    ta = pair.get("tesseract_accepted") is True
-    sim = float(pair.get("lemma_similarity") or 0.0)
-    chosen = ""
-    needs_review = False
-    decision_reason = ""
-
-    if has_p and has_t:
-        if pair.get("lemma_compare") == "same":
-            chosen = "paddle" if pq >= tq else "tesseract"
-            decision_reason = "dual_agree_higher_quality"
-        elif pair.get("lemma_compare") == "similar":
-            chosen = "paddle" if pq >= tq else "tesseract"
-            decision_reason = "dual_similar_higher_quality"
-            needs_review = abs(pq - tq) < settings.paddle_conflict_review_margin
-        else:
-            if pa != ta:
-                chosen = "paddle" if pa else "tesseract"
-                decision_reason = "acceptance_wins_conflict"
-            else:
-                chosen = "paddle" if pq >= tq else "tesseract"
-                decision_reason = "conflict_higher_quality"
-                needs_review = bool(pa and ta) or abs(pq - tq) < settings.paddle_conflict_review_margin
-    elif has_p:
-        chosen = "paddle"; decision_reason = "paddle_only"
-    elif has_t:
-        chosen = "tesseract"; decision_reason = "tesseract_only"
-    elif has_l:
-        if lens_can_vote:
-            chosen = "lens"; decision_reason = "lens_only"
-        else:
-            decision_reason = "lens_diagnostic_only"
-
-    # Lens acts as a third vote. When it agrees with one side of a real P/T
-    # conflict, the agreement cluster wins; when all three agree, quality picks
-    # the cleanest spelling. A lone Lens disagreement never silently overturns
-    # two agreeing local engines.
-    if has_l and lens_can_vote and (has_p or has_t):
-        lens_word = str(pair.get("lens_lemma") or "")
-        local_engines = [engine for engine, present in (("paddle", has_p), ("tesseract", has_t)) if present]
-        agreeing_local = [
-            engine for engine in local_engines
-            if _orthographic_similarity(lens_word, str(pair.get(f"{engine}_lemma") or "")) >= 0.94
-        ]
-        if agreeing_local:
-            # If both local engines agree with Lens, this is full consensus. If
-            # only one agrees, Lens resolves the local conflict in its favour.
-            cluster = agreeing_local + ["lens"]
-            qualities = {"paddle": pq, "tesseract": tq, "lens": lq}
-            chosen = max(cluster, key=lambda engine_name: qualities[engine_name])
-            decision_reason = (
-                "three_engine_agree_higher_quality"
-                if len(agreeing_local) == len(local_engines) and len(local_engines) == 2
-                else "lens_breaks_local_conflict"
-            )
-            if decision_reason == "lens_breaks_local_conflict":
-                needs_review = False
-        elif len(local_engines) >= 2 and _orthographic_similarity(
-            str(pair.get("paddle_lemma") or ""), str(pair.get("tesseract_lemma") or "")
-        ) >= 0.94:
-            # Two agreeing local engines outweigh a disagreeing remote result.
-            needs_review = bool(pair.get("lens_accepted") is True and lq >= max(pq, tq) - settings.paddle_conflict_review_margin)
-            decision_reason = "local_consensus_over_lens"
-        else:
-            needs_review = bool(pair.get("lens_accepted") is True or needs_review)
-
-    selected = bool(pair.get(f"{chosen}_accepted") is True) if chosen else False
-    # When both OCR engines independently agree on the same/similar left-edge
-    # lemma, a lost POS glyph should not automatically erase the entry.  Permit
-    # a conservative visual-consensus rescue only for high-confidence rows whose
-    # rejection reason is specifically missing structure.
-    if has_p and has_t and not selected and sim >= 0.90:
-        preasons = {str(pair.get("paddle_reject_reason", "")), str(pair.get("tesseract_reject_reason", ""))}
-        pfeat = pair.get("paddle_features", {}) or {}; tfeat = pair.get("tesseract_features", {}) or {}
-        high_conf = min(float(pair.get("paddle_conf") or 0.0), float(pair.get("tesseract_conf") or 0.0)) >= 0.85
-        visual = bool(pfeat.get("strong_visual_fallback") or tfeat.get("strong_visual_fallback"))
-        if preasons <= {"missing_pos_inflection_descriptor_or_symbol", ""} and high_conf and visual:
-            selected = True
-            decision_reason = "dual_consensus_visual_rescue"
-            needs_review = True
-    # Evidence-fusion v3: a parser rejection is not equivalent to "not a
-    # headword".  OCR text, local image-boundary geometry and visual/structural
-    # evidence are independent observations.  Rescue only when at least two
-    # independent evidence families agree, and never override explicit/hard
-    # negative semantics.  Every rescue remains review-visible.
-    if chosen and not selected:
-        chosen_features = dict(pair.get(f"{chosen}_features", {}) or {})
-        chosen_reason = str(pair.get(f"{chosen}_reject_reason", "") or "")
-        hard_negative_reasons = {
-            "user_reject_rule",
-            "not_at_column_left",
-            "above_header_cutoff",
-            "continuation_fragment",
-            "marker_glyph_ocr_noise",
-            "internal_article_symbol",
-            "internal_relation_label",
-            "internal_locution",
-            "incompatible_headword_script",
-            "cjk_single_headword_disabled",
-            "cjk_bracketed_headword_disabled",
-        }
-        soft_reasons = {
-            "",
-            "missing_pos_inflection_descriptor_or_symbol",
-            "missing_selected_tail_structure",
-            "score_below_threshold",
-            "missing_structure_or_visual_cue",
-            "candidate_rejected",
-            "cjk_single_needs_stronger_visual_evidence",
-            "cjk_single_not_visually_prominent",
-            "cjk_bracket_needs_visual_evidence",
-        }
-        chosen_conf = float(pair.get(f"{chosen}_conf") or 0.0)
-        boundary = dict(pair.get(f"{chosen}_image_boundary_match", {}) or {})
-        boundary_supported = bool(
-            boundary
-            or chosen_features.get("image_boundary_supported")
-        )
-        strong_visual = bool(
-            chosen_features.get("strong_visual_fallback")
-            or chosen_features.get("ordinary_strong_edge_visual_rescue")
-            or chosen_features.get("visual_entry_marker")
-            or chosen_features.get("configured_marker_evidence")
-            or chosen_features.get("numbered_prefix_evidence")
-            or chosen_features.get("cjk_single_strong_visual")
-            or chosen_features.get("cjk_visual_projection_rescue")
-            or chosen_features.get("cjk_visual_projection_confirmed")
-            or chosen_features.get("peer_typography_match")
-        )
-        explicit_structure = bool(
-            chosen_features.get("structural_cue")
-            or chosen_features.get("front_structure_cue")
-            or chosen_features.get("tail_structure_satisfied")
-        )
-        no_hard_negative = bool(
-            chosen_reason not in hard_negative_reasons
-            and not chosen_features.get("forced_reject")
-        )
-
-        dual_reasons = {
-            str(pair.get("paddle_reject_reason", "") or ""),
-            str(pair.get("tesseract_reject_reason", "") or ""),
-        } if has_p and has_t else set()
-        dual_soft = bool(
-            has_p and has_t
-            and dual_reasons <= soft_reasons
-            and not (dual_reasons & hard_negative_reasons)
-        )
-
-        # Two independent OCR engines that agree on the lemma plus an image
-        # boundary are strong enough to survive a missing POS/structure glyph.
-        # This is especially useful on dense Latin dictionaries where the
-        # headword is clear but a tiny POS token is lost by both OCR parsers.
-        if (
-            has_p and has_t
-            and sim >= 0.94
-            and dual_soft
-            and no_hard_negative
-            and boundary_supported
-            and min(
-                float(pair.get("paddle_conf") or 0.0),
-                float(pair.get("tesseract_conf") or 0.0),
-            ) >= 0.88
-            and bool((pair.get("paddle_features", {}) or {}).get("at_left"))
-            and bool((pair.get("tesseract_features", {}) or {}).get("at_left"))
-        ):
-            selected = True
-            decision_reason = "dual_consensus_boundary_rescue"
-            needs_review = True
-        # A single OCR engine may be rescued only by explicit/strong visual
-        # evidence (marker, numbered prefix, oversized CJK, strong typography)
-        # *and* an independent local image boundary.  Generic bold text alone
-        # is deliberately insufficient.
-        elif (
-            chosen_reason in soft_reasons
-            and no_hard_negative
-            and boundary_supported
-            and strong_visual
-            and chosen_conf >= 0.68
-            and bool(chosen_features.get("at_left", True))
-            and (
-                explicit_structure
-                or chosen_features.get("visual_entry_marker")
-                or chosen_features.get("configured_marker_evidence")
-                or chosen_features.get("numbered_prefix_evidence")
-                or chosen_features.get("cjk_single_strong_visual")
-                or chosen_features.get("cjk_visual_projection_rescue")
-                or chosen_conf >= 0.82
-            )
-        ):
-            selected = True
-            decision_reason = "multi_evidence_visual_boundary_rescue"
-            needs_review = True
-
-    # Arbitration may accept a strong Tesseract-only entry without the legacy
-    # rescue switch; this is the core v2.0 dual-engine behaviour.
-    features = pair.get(f"{chosen}_features", {}) or {} if chosen else {}
-    if chosen in {"tesseract", "lens"} and features.get("structural_cue"):
-        selected = bool(pair.get(f"{chosen}_accepted") is True)
-
-    y = int(pair.get(f"{chosen}_y") or pair.get("paddle_y") or pair.get("tesseract_y") or pair.get("lens_y") or 0)
-    lemma = str(pair.get(f"{chosen}_lemma") or pair.get("paddle_lemma") or pair.get("tesseract_lemma") or pair.get("lens_lemma") or "")
-    conf = float(pair.get(f"{chosen}_conf") or 0.0) if chosen else 0.0
-    score = float(pair.get(f"{chosen}_score") or 0.0) if chosen else 0.0
-    box = pair.get(f"{chosen}_box") or pair.get("paddle_box") or pair.get("tesseract_box") or pair.get("lens_box")
-    coarse_y = int(
-        pair.get(f"{chosen}_coarse_y")
-        or pair.get("paddle_coarse_y")
-        or pair.get("tesseract_coarse_y")
-        or pair.get("lens_coarse_y")
-        or y
-    )
-    anchor_y = int(
-        pair.get(f"{chosen}_anchor_y")
-        or pair.get("paddle_anchor_y")
-        or pair.get("tesseract_anchor_y")
-        or pair.get("lens_anchor_y")
-        or coarse_y
-    )
-    separator_refinement = dict(
-        pair.get(f"{chosen}_separator_refinement")
-        or pair.get("paddle_separator_refinement")
-        or pair.get("tesseract_separator_refinement")
-        or pair.get("lens_separator_refinement")
-        or {}
-    )
-    image_boundary_match = dict(
-        pair.get(f"{chosen}_image_boundary_match")
-        or pair.get("paddle_image_boundary_match")
-        or pair.get("tesseract_image_boundary_match")
-        or pair.get("lens_image_boundary_match")
-        or {}
-    )
-    issues = _issues_for_pair(pair, chosen, needs_review)
-    if decision_reason == "dual_consensus_visual_rescue" and "DUAL_CONSENSUS_RESCUE" not in issues:
-        issues.append("DUAL_CONSENSUS_RESCUE")
-    if decision_reason == "dual_consensus_boundary_rescue" and "DUAL_BOUNDARY_RESCUE" not in issues:
-        issues.append("DUAL_BOUNDARY_RESCUE")
-    if decision_reason == "multi_evidence_visual_boundary_rescue" and "MULTI_EVIDENCE_RESCUE" not in issues:
-        issues.append("MULTI_EVIDENCE_RESCUE")
-    candidate_id = _stable_candidate_id(
-        column, y, str(pair.get("paddle_text", "")), str(pair.get("tesseract_text", ""))
-    )
-    if geometry is not None:
-        refined_u = int(geometry.x_at(column, y))
-        source_x, source_y = geometry.canonical_to_source(refined_u, y)
-        coarse_u = int(geometry.x_at(column, coarse_y))
-        coarse_source_x, coarse_source_y = geometry.canonical_to_source(
-            coarse_u, coarse_y
-        )
-        anchor_u = int(geometry.x_at(column, anchor_y))
-        anchor_source_x, anchor_source_y = geometry.canonical_to_source(
-            anchor_u, anchor_y
-        )
-    else:
-        refined_u = int(canonical_u)
-        source_x, source_y = int(canonical_u), int(y)
-        coarse_u = int(canonical_u)
-        coarse_source_x, coarse_source_y = int(canonical_u), int(coarse_y)
-        anchor_u = int(canonical_u)
-        anchor_source_x, anchor_source_y = int(canonical_u), int(anchor_y)
-
-    return {
-        "candidate_id": candidate_id,
-        "column": column,
-        "coordinate_space": "source_image_pixels",
-        "_axis_u": int(refined_u),
-        "_axis_v": int(y),
-        "_coarse_axis_v": int(coarse_y),
-        "_anchor_axis_v": int(anchor_y),
-        "source_x": int(source_x),
-        "source_y": int(source_y),
-        "refined_source_y": int(source_y),
-        "coarse_source_x": int(coarse_source_x),
-        "coarse_source_y": int(coarse_source_y),
-        "anchor_source_x": int(anchor_source_x),
-        "anchor_source_y": int(anchor_source_y),
-        "box": box,
-        "original_box": list(box) if isinstance(box, (list, tuple)) and len(box) == 4 else box,
-        "separator_refinement": separator_refinement,
-        "image_boundary_match": image_boundary_match,
-        "position_variant": "refined",
-        "selected": selected,
-        "word": lemma,
-        "final_engine": chosen,
-        "confidence": round(conf, 6),
-        "score": round(score, 3),
-        "quality_paddle": round(pq, 3) if has_p else None,
-        "quality_tesseract": round(tq, 3) if has_t else None,
-        "quality_lens": round(lq, 3) if has_l else None,
-        "needs_review": needs_review,
-        "issue_types": issues,
-        "decision_reason": decision_reason,
-        "alphabetical_warning": str(pair.get(f"{chosen}_alphabetical_warning", "")) if chosen else "",
-        "lemma_similarity": sim,
-        "paddle": {
-            "source_x": pair.get("paddle_source_x"),
-            "source_y": (
-                pair.get("paddle_source_y")
-                if pair.get("paddle_source_y") is not None
-                else pair.get("paddle_y")
-            ),
-            "y": (
-                pair.get("paddle_source_y")
-                if pair.get("paddle_source_y") is not None
-                else pair.get("paddle_y")
-            ),
-            "box": pair.get("paddle_box"), "confidence": pair.get("paddle_conf"),
-            "accepted": pair.get("paddle_accepted"), "score": pair.get("paddle_score"), "lemma": pair.get("paddle_lemma"),
-            "raw": pair.get("paddle_raw"), "corrected": pair.get("paddle_corrected"), "POS": pair.get("paddle_pos"),
-            "repairs": pair.get("paddle_repairs"), "text": pair.get("paddle_text"), "reason": pair.get("paddle_reject_reason"),
-            "parser_trace": pair.get("paddle_parser_trace"),
-            "features": dict(pair.get("paddle_features", {}) or {}),
-        },
-        "tesseract": {
-            "source_x": pair.get("tesseract_source_x"),
-            "source_y": (
-                pair.get("tesseract_source_y")
-                if pair.get("tesseract_source_y") is not None
-                else pair.get("tesseract_y")
-            ),
-            "y": (
-                pair.get("tesseract_source_y")
-                if pair.get("tesseract_source_y") is not None
-                else pair.get("tesseract_y")
-            ),
-            "box": pair.get("tesseract_box"), "confidence": pair.get("tesseract_conf"),
-            "accepted": pair.get("tesseract_accepted"), "score": pair.get("tesseract_score"), "lemma": pair.get("tesseract_lemma"),
-            "raw": pair.get("tesseract_raw"), "corrected": pair.get("tesseract_corrected"), "POS": pair.get("tesseract_pos"),
-            "repairs": pair.get("tesseract_repairs"), "text": pair.get("tesseract_text"), "reason": pair.get("tesseract_reject_reason"),
-            "parser_trace": pair.get("tesseract_parser_trace"),
-            "features": dict(pair.get("tesseract_features", {}) or {}),
-        },
-        "lens": {
-            "source_x": pair.get("lens_source_x"),
-            "source_y": (
-                pair.get("lens_source_y")
-                if pair.get("lens_source_y") is not None
-                else pair.get("lens_y")
-            ),
-            "y": (
-                pair.get("lens_source_y")
-                if pair.get("lens_source_y") is not None
-                else pair.get("lens_y")
-            ),
-            "box": pair.get("lens_box"), "confidence": pair.get("lens_conf"),
-            "accepted": pair.get("lens_accepted"), "score": pair.get("lens_score"), "lemma": pair.get("lens_lemma"),
-            "raw": pair.get("lens_raw"), "corrected": pair.get("lens_corrected"), "POS": pair.get("lens_pos"),
-            "repairs": pair.get("lens_repairs"), "text": pair.get("lens_text"), "reason": pair.get("lens_reject_reason"),
-            "parser_trace": pair.get("lens_parser_trace"),
-            "features": dict(pair.get("lens_features", {}) or {}),
-        },
-        "alignment_method": pair.get("alignment_method", ""),
-        "pair_reason": pair.get("reason", ""),
-    }
+    return _ocr_pairing._arbitrate_pair(_ocr_pairing_deps(), pair, column, canonical_u, settings, geometry=geometry)
 
 
 def _apply_pair_engine_position(
@@ -7151,101 +3669,12 @@ def _apply_pair_engine_position(
     geometry: "Geometry" | None,
 ) -> None:
     """Apply one engine's position without mixing temporary reading axis and source Y."""
-    raw_v = pair.get(f"{prefix}_y")
-    if raw_v is None:
-        return
-    canonical_v = int(raw_v)
-    coarse_v = int(pair.get(f"{prefix}_coarse_y") or canonical_v)
-    anchor_v = int(pair.get(f"{prefix}_anchor_y") or coarse_v)
-
-    if geometry is not None:
-        refined_u = int(geometry.x_at(column, canonical_v))
-        source_x, source_y = geometry.canonical_to_source(refined_u, canonical_v)
-        coarse_u = int(geometry.x_at(column, coarse_v))
-        coarse_source_x, coarse_source_y = geometry.canonical_to_source(
-            coarse_u, coarse_v
-        )
-        anchor_u = int(geometry.x_at(column, anchor_v))
-        anchor_source_x, anchor_source_y = geometry.canonical_to_source(
-            anchor_u, anchor_v
-        )
-    else:
-        refined_u = int(canonical_u)
-        source_x = pair.get(f"{prefix}_source_x")
-        source_y = pair.get(f"{prefix}_source_y")
-        source_x = refined_u if source_x is None else int(source_x)
-        source_y = canonical_v if source_y is None else int(source_y)
-        coarse_u = refined_u
-        coarse_source_x, coarse_source_y = source_x, coarse_v
-        anchor_u = refined_u
-        anchor_source_x, anchor_source_y = source_x, anchor_v
-
-    item.update({
-        "_axis_u": int(refined_u),
-        "_axis_v": int(canonical_v),
-        "_coarse_axis_v": int(coarse_v),
-        "_anchor_axis_v": int(anchor_v),
-        "source_x": int(source_x),
-        "source_y": int(source_y),
-        "refined_source_y": int(source_y),
-        "coarse_source_x": int(coarse_source_x),
-        "coarse_source_y": int(coarse_source_y),
-        "anchor_source_x": int(anchor_source_x),
-        "anchor_source_y": int(anchor_source_y),
-    })
+    return _ocr_pairing._apply_pair_engine_position(_ocr_pairing_deps(), item, pair, prefix, column, canonical_u, geometry)
 
 
 def _agreement_summary(review_candidates: list[dict[str, Any]]) -> dict[str, Any]:
-    exact = similar = conflict = paddle_only = tesseract_only = 0
-    both = 0
-    lens_used = lens_only = triple_exact = majority_agree = 0
-    for row in review_candidates:
-        # Original-Y fallback rows are editing alternatives for the same physical
-        # headword, not additional OCR observations. Exclude them from page
-        # agreement/quality statistics so preserving a fallback cannot lower the
-        # reported page confidence.
-        if str(row.get("position_variant", "refined")) == "original":
-            continue
-        p = row.get("paddle", {}) or {}; t = row.get("tesseract", {}) or {}; lens = row.get("lens", {}) or {}
-        # Agreement is a headword-quality metric, not a whole-page text metric.
-        # Ignore ordinary rejected body rows that are kept only to power the
-        # manual checkbox overlay.
-        if not (row.get("selected") or p.get("accepted") or t.get("accepted") or row.get("needs_review")):
-            continue
-        if p.get("y") is not None and t.get("y") is not None:
-            both += 1
-            pl = str(p.get("lemma") or ""); tl = str(t.get("lemma") or "")
-            if pl and tl and pl.casefold() == tl.casefold(): exact += 1
-            elif _lemma_similarity(pl, tl) >= 0.82: similar += 1
-            else: conflict += 1
-        elif p.get("y") is not None:
-            paddle_only += 1
-        elif t.get("y") is not None:
-            tesseract_only += 1
-        if lens.get("y") is not None:
-            lens_used += 1
-            if p.get("y") is None and t.get("y") is None:
-                lens_only += 1
-            words = [
-                str(side.get("lemma") or "")
-                for side in (p, t, lens) if side.get("y") is not None and side.get("lemma")
-            ]
-            if len(words) == 3 and all(_lemma_similarity(words[0], value) >= 0.82 for value in words[1:]):
-                triple_exact += 1
-            if len(words) >= 2 and max(
-                (_lemma_similarity(words[i], words[j]) for i in range(len(words)) for j in range(i + 1, len(words))),
-                default=0.0,
-            ) >= 0.82:
-                majority_agree += 1
-    union = max(1, exact + similar + conflict + paddle_only + tesseract_only)
-    agreement = (exact + 0.65 * similar) / union
-    return {
-        "candidate_union": union, "paired": both, "exact": exact, "similar": similar,
-        "conflict": conflict, "paddle_only": paddle_only, "tesseract_only": tesseract_only,
-        "agreement": round(agreement, 4),
-        "lens_used": lens_used, "lens_only": lens_only,
-        "triple_agree": triple_exact, "multi_engine_majority": majority_agree,
-    }
+    return _ocr_pairing._agreement_summary(_ocr_pairing_deps(), review_candidates)
+
 
 
 _QUALITY_SUMMARY_LOCK = threading.Lock()
@@ -7547,85 +3976,50 @@ _FINAL_LINE_DEDUP_RATIO = 0.22
 _SINGLE_CJK_LINE_DEDUP_RATIO = 0.55
 
 
+def _review_finalization_deps() -> _review_finalization.ReviewFinalizationDeps:
+    """Resolve monkeypatchable OCR globals and shared quality lock live."""
+    return _review_finalization.ReviewFinalizationDeps(
+        _is_single_cjk_ideograph=_is_single_cjk_ideograph,
+        _review_candidate_box_height=_review_candidate_box_height,
+        _review_candidates_same_cjk_glyph=_review_candidates_same_cjk_glyph,
+        _review_candidate_priority=_review_candidate_priority,
+        _normalize_cjk_review_word=_normalize_cjk_review_word,
+        _looks_like_multi_cjk_headword=_looks_like_multi_cjk_headword,
+        _review_candidates_same_cjk_compound=_review_candidates_same_cjk_compound,
+        _candidate_has_single_cjk_identity=_candidate_has_single_cjk_identity,
+        _candidate_line_height=_candidate_line_height,
+        _boxes_same_large_cjk_region=_boxes_same_large_cjk_region,
+        _single_cjk_duplicate_pair=_single_cjk_duplicate_pair,
+        _FINAL_LINE_DEDUP_RATIO=_FINAL_LINE_DEDUP_RATIO,
+        _SINGLE_CJK_LINE_DEDUP_RATIO=_SINGLE_CJK_LINE_DEDUP_RATIO,
+        Entry=Entry,
+        _QUALITY_SUMMARY_LOCK=_QUALITY_SUMMARY_LOCK,
+        _QUALITY_HEADER=_QUALITY_HEADER,
+        _tsv_clean=_tsv_clean,
+        _atomic_write_text=_atomic_write_text,
+    )
+
+
 def _review_candidate_box_height(item: dict[str, Any]) -> int:
-    box = item.get("box") or []
-    if isinstance(box, (list, tuple)) and len(box) == 4:
-        try:
-            return max(1, int(box[3]) - int(box[1]))
-        except Exception:
-            pass
-    return 1
+    return _review_finalization._review_candidate_box_height(_review_finalization_deps(), item)
 
 
 def _review_candidates_same_cjk_glyph(left: dict[str, Any], right: dict[str, Any]) -> bool:
     """Return True when two selected rows are duplicate detections of one Han glyph."""
-    if int(left.get("column", -1)) != int(right.get("column", -2)):
-        return False
-    lw = str(left.get("word", "")).strip()
-    rw = str(right.get("word", "")).strip()
-    if not (_is_single_cjk_ideograph(lw) and _is_single_cjk_ideograph(rw)):
-        return False
-
-    lbox = left.get("box") or []
-    rbox = right.get("box") or []
-    lh = _review_candidate_box_height(left)
-    rh = _review_candidate_box_height(right)
-    max_h = max(lh, rh, 1)
-    dy = abs(
-        int(left.get("_axis_v", left.get("source_y", 0)))
-        - int(right.get("_axis_v", right.get("source_y", 0)))
-    )
-
-    box_same_row = False
-    if isinstance(lbox, (list, tuple)) and len(lbox) == 4 and isinstance(rbox, (list, tuple)) and len(rbox) == 4:
-        ly0, ly1 = int(lbox[1]), int(lbox[3])
-        ry0, ry1 = int(rbox[1]), int(rbox[3])
-        overlap = max(0, min(ly1, ry1) - max(ly0, ry0))
-        center_delta = abs(((ly0 + ly1) / 2.0) - ((ry0 + ry1) / 2.0))
-        box_same_row = (
-            overlap >= min(lh, rh) * 0.20
-            or center_delta <= max_h * 0.58
-        )
-
-    # Same recognized character gets a slightly wider marker-Y allowance; OCR
-    # disagreements still merge when their boxes clearly cover the same glyph.
-    if lw == rw and dy <= max(8, round(max_h * 0.95)):
-        return True
-    return box_same_row and dy <= max(10, round(max_h * 1.10))
+    return _review_finalization._review_candidates_same_cjk_glyph(_review_finalization_deps(), left, right)
 
 
 def _review_candidate_priority(item: dict[str, Any]) -> tuple[float, float, float, float]:
-    manual = 1.0 if item.get("manual_override") else 0.0
-    engine_votes = 0.0
-    for engine in ("paddle", "tesseract", "lens"):
-        side = item.get(engine, {}) or {}
-        if side.get("y") is not None:
-            engine_votes += 1.0
-        if side.get("accepted") is True:
-            engine_votes += 0.35
-    return (
-        manual,
-        engine_votes,
-        float(item.get("score") or 0.0),
-        float(item.get("confidence") or 0.0),
-    )
+    return _review_finalization._review_candidate_priority(_review_finalization_deps(), item)
 
 
 def _normalize_cjk_review_word(word: str) -> str:
     """Return a Unicode-safe normalized review word for CJK duplicate checks."""
-    normalized = unicodedata.normalize("NFKC", str(word or "")).strip()
-    normalized = re.sub(r"^[【〔［\[]\s*", "", normalized)
-    normalized = re.sub(r"\s*[】〕］\]]$", "", normalized)
-    normalized = re.sub(r"(?<=[㐀-鿿])\s+(?=[㐀-鿿])", "", normalized)
-    return normalized.strip()
+    return _review_finalization._normalize_cjk_review_word(_review_finalization_deps(), word)
 
 
 def _looks_like_multi_cjk_headword(word: str) -> bool:
-    normalized = _normalize_cjk_review_word(word)
-    if not normalized or _is_single_cjk_ideograph(normalized):
-        return False
-    chars = [ch for ch in normalized if _is_single_cjk_ideograph(ch)]
-    return len(chars) >= 2 and len(normalized) <= 16
+    return _review_finalization._looks_like_multi_cjk_headword(_review_finalization_deps(), word)
 
 
 def _review_candidates_same_cjk_compound(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -7636,38 +4030,7 @@ def _review_candidates_same_cjk_compound(left: dict[str, Any], right: dict[str, 
     neighbouring real entries, require the normalized lemma to match exactly and
     the physical boxes to overlap strongly or have almost identical centres.
     """
-    if int(left.get("column", -1)) != int(right.get("column", -2)):
-        return False
-    lw = _normalize_cjk_review_word(str(left.get("word", "")))
-    rw = _normalize_cjk_review_word(str(right.get("word", "")))
-    if not lw or lw != rw:
-        return False
-    if not (_looks_like_multi_cjk_headword(lw) and _looks_like_multi_cjk_headword(rw)):
-        return False
-
-    lbox = left.get("box") or []
-    rbox = right.get("box") or []
-    lh = _review_candidate_box_height(left)
-    rh = _review_candidate_box_height(right)
-    max_h = max(lh, rh, 1)
-    dy = abs(
-        int(left.get("_axis_v", left.get("source_y", 0)))
-        - int(right.get("_axis_v", right.get("source_y", 0)))
-    )
-
-    if not (isinstance(lbox, (list, tuple)) and len(lbox) == 4 and isinstance(rbox, (list, tuple)) and len(rbox) == 4):
-        return dy <= max(6, round(max_h * 0.42))
-
-    ly0, ly1 = int(lbox[1]), int(lbox[3])
-    ry0, ry1 = int(rbox[1]), int(rbox[3])
-    overlap = max(0, min(ly1, ry1) - max(ly0, ry0))
-    center_delta = abs(((ly0 + ly1) / 2.0) - ((ry0 + ry1) / 2.0))
-    min_h = max(1, min(lh, rh))
-    strong_same_row = (
-        overlap >= min_h * 0.45
-        or center_delta <= max_h * 0.35
-    )
-    return strong_same_row and dy <= max(8, round(max_h * 0.55))
+    return _review_finalization._review_candidates_same_cjk_compound(_review_finalization_deps(), left, right)
 
 
 def _candidate_has_single_cjk_identity(item: dict[str, Any]) -> bool:
@@ -7678,45 +4041,16 @@ def _candidate_has_single_cjk_identity(item: dict[str, Any]) -> bool:
     Parser traces and each engine's lemma/raw/corrected forms are therefore also
     inspected.
     """
-    values = [str(item.get("word", ""))]
-    for engine in ("paddle", "tesseract", "lens"):
-        side = item.get(engine, {}) or {}
-        values.extend(str(side.get(key, "")) for key in ("lemma", "raw", "corrected"))
-        trace = side.get("parser_trace", []) or []
-        if any("chinese_single_character" in str(step) for step in trace):
-            return True
-    return any(_is_single_cjk_ideograph(_normalize_cjk_review_word(value)) for value in values if value)
+    return _review_finalization._candidate_has_single_cjk_identity(_review_finalization_deps(), item)
 
 
 def _candidate_line_height(item: dict[str, Any]) -> float:
-    try:
-        value = float(item.get("line_height_reference") or 0.0)
-    except Exception:
-        value = 0.0
-    if value > 0:
-        return value
-    # Legacy/manual rows do not carry the normal-line reference.  Their box is
-    # still useful as a conservative fallback, but avoid treating a huge glyph
-    # height as the normal line height.
-    return float(max(1, _review_candidate_box_height(item)))
+    return _review_finalization._candidate_line_height(_review_finalization_deps(), item)
 
 
 def _boxes_same_large_cjk_region(left: dict[str, Any], right: dict[str, Any]) -> bool:
     """Check whether two candidates plausibly cover the same oversized glyph."""
-    lbox = left.get("box") or []
-    rbox = right.get("box") or []
-    if not (isinstance(lbox, (list, tuple)) and len(lbox) == 4 and isinstance(rbox, (list, tuple)) and len(rbox) == 4):
-        return True
-    lh = _review_candidate_box_height(left)
-    rh = _review_candidate_box_height(right)
-    ly0, ly1 = int(lbox[1]), int(lbox[3])
-    ry0, ry1 = int(rbox[1]), int(rbox[3])
-    overlap = max(0, min(ly1, ry1) - max(ly0, ry0))
-    center_delta = abs(((ly0 + ly1) / 2.0) - ((ry0 + ry1) / 2.0))
-    return (
-        overlap >= max(1, min(lh, rh) * 0.18)
-        or center_delta <= max(lh, rh) * 0.62
-    )
+    return _review_finalization._boxes_same_large_cjk_region(_review_finalization_deps(), left, right)
 
 
 def _single_cjk_duplicate_pair(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -7727,17 +4061,7 @@ def _single_cjk_duplicate_pair(left: dict[str, Any], right: dict[str, Any]) -> b
     single-character pair may therefore use 0.55 of a normal text line, but only
     when geometry still says both candidates belong to the same large glyph.
     """
-    if int(left.get("column", -1)) != int(right.get("column", -2)):
-        return False
-    if not (_candidate_has_single_cjk_identity(left) and _candidate_has_single_cjk_identity(right)):
-        return False
-    normal_line = max(_candidate_line_height(left), _candidate_line_height(right), 1.0)
-    dy = abs(
-        int(left.get("_axis_v", left.get("source_y", 0)))
-        - int(right.get("_axis_v", right.get("source_y", 0)))
-    )
-    tolerance = max(4, round(normal_line * _SINGLE_CJK_LINE_DEDUP_RATIO))
-    return dy <= tolerance and _boxes_same_large_cjk_region(left, right)
+    return _review_finalization._single_cjk_duplicate_pair(_review_finalization_deps(), left, right)
 
 
 def _deduplicate_selected_cjk_review_candidates(review_candidates: list[dict[str, Any]]) -> int:
@@ -7754,205 +4078,69 @@ def _deduplicate_selected_cjk_review_candidates(review_candidates: list[dict[str
     pronunciation/radical metadata (e.g. between 播 ba and Bộ:), while the upper
     line is the true entry-start separator.
     """
-    merged = 0
-    by_column: dict[int, list[dict[str, Any]]] = {}
-    for item in review_candidates:
-        if item.get("selected"):
-            by_column.setdefault(int(item.get("column", 0)), []).append(item)
-
-    def _threshold(left: dict[str, Any], right: dict[str, Any]) -> int:
-        values: list[int] = []
-        for item in (left, right):
-            try:
-                value = int(item.get("line_dedup_tolerance") or 0)
-            except Exception:
-                value = 0
-            if value > 0:
-                values.append(value)
-        if values:
-            return max(2, max(values))
-        # Compatibility fallback for manually constructed/legacy cached rows.
-        # Box height is in source-image pixels, so 0.22 of the smaller box is a
-        # conservative approximation of one fifth of a normal text line.
-        approx_line = min(_review_candidate_box_height(left), _review_candidate_box_height(right))
-        return max(2, round(approx_line * _FINAL_LINE_DEDUP_RATIO))
-
-    def _merge_selected_rows(
-        left: dict[str, Any], right: dict[str, Any], *, single_cjk_special: bool = False,
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        keeper, loser = (left, right) if _review_candidate_priority(left) >= _review_candidate_priority(right) else (right, left)
-        # Copy one complete temporary-axis+source point; never mix individual
-        # coordinates after rotation. Ordinary duplicates keep the lower/closer
-        # marker, but oversized single-CJK duplicates keep the upper entry-start
-        # boundary so a lower visual confirmation cannot move the separator into
-        # pronunciation/radical metadata inside the same entry.
-        left_v = int(left.get("_axis_v", left.get("source_y", 0)))
-        right_v = int(right.get("_axis_v", right.get("source_y", 0)))
-        if single_cjk_special:
-            position_row = left if left_v <= right_v else right
-        else:
-            position_row = left if left_v >= right_v else right
-        for key in (
-            "_axis_u", "_axis_v", "source_x", "source_y",
-            "refined_source_y", "_coarse_axis_v", "coarse_source_x",
-            "coarse_source_y", "_anchor_axis_v", "anchor_source_x",
-            "anchor_source_y",
-        ):
-            if position_row.get(key) is not None:
-                keeper[key] = position_row.get(key)
-        for engine in ("paddle", "tesseract", "lens"):
-            if not (keeper.get(engine, {}) or {}).get("y") and (loser.get(engine, {}) or {}).get("y") is not None:
-                keeper[engine] = dict(loser.get(engine, {}) or {})
-        issues = list(keeper.get("issue_types", []) or [])
-        if "NEAR_Y_DUPLICATE_MERGED" not in issues:
-            issues.append("NEAR_Y_DUPLICATE_MERGED")
-        if single_cjk_special and "SINGLE_CJK_DUPLICATE_MERGED" not in issues:
-            issues.append("SINGLE_CJK_DUPLICATE_MERGED")
-        keeper["issue_types"] = issues
-        reason = "+single_cjk_duplicate_merge" if single_cjk_special else "+near_y_duplicate_merge"
-        keeper["decision_reason"] = str(keeper.get("decision_reason", "")) + reason
-        loser["selected"] = False
-        loser["needs_review"] = False
-        loser_issues = list(loser.get("issue_types", []) or [])
-        if "NEAR_Y_DUPLICATE_SUPPRESSED" not in loser_issues:
-            loser_issues.append("NEAR_Y_DUPLICATE_SUPPRESSED")
-        loser["issue_types"] = loser_issues
-        loser["decision_reason"] = "near_y_duplicate_suppressed"
-        return keeper, loser
-
-    for rows in by_column.values():
-        rows.sort(
-            key=lambda item: int(
-                item.get("_axis_v", item.get("source_y", 0))
-            )
-        )
-        i = 0
-        while i < len(rows) - 1:
-            left, right = rows[i], rows[i + 1]
-            dy = abs(
-        int(left.get("_axis_v", left.get("source_y", 0)))
-        - int(right.get("_axis_v", right.get("source_y", 0)))
-    )
-            single_cjk_special = _single_cjk_duplicate_pair(left, right)
-            tolerance = _threshold(left, right)
-            if not single_cjk_special and dy > tolerance:
-                i += 1
-                continue
-            _keeper, loser = _merge_selected_rows(
-                left, right, single_cjk_special=single_cjk_special,
-            )
-            merged += 1
-            rows.remove(loser)
-            rows.sort(
-            key=lambda item: int(
-                item.get("_axis_v", item.get("source_y", 0))
-            )
-        )
-            i = max(0, i - 1)
-    return merged
+    return _review_finalization._deduplicate_selected_cjk_review_candidates(_review_finalization_deps(), review_candidates)
 
 
 def _entries_from_review_candidates(review_candidates: list[dict[str, Any]]) -> list[Entry]:
-    entries: list[Entry] = []
-    selected = [item for item in review_candidates if item.get("selected")]
-    selected.sort(key=lambda item: (
-        int(item.get("column", 0)),
-        int(item.get("_axis_v", item.get("source_y", 0))),
-        int(item.get("_axis_u", item.get("source_x", 0))),
-    ))
-
-    def _positive_float(value: Any) -> float | None:
-        try:
-            parsed = float(value)
-        except (TypeError, ValueError):
-            return None
-        return parsed if parsed > 0 else None
-
-    for item in selected:
-        engine_name = str(item.get("final_engine", ""))
-        side = item.get(engine_name, {}) or {} if engine_name else {}
-        features = dict(side.get("features", {}) or {})
-        box = side.get("box") or item.get("box") or []
-        box_height: float | None = None
-        if isinstance(box, (list, tuple)) and len(box) == 4:
-            try:
-                box_height = float(max(1, int(box[3]) - int(box[1])))
-            except (TypeError, ValueError):
-                box_height = None
-
-        line_height_reference = _positive_float(item.get("line_height_reference"))
-        visual_run_height = _positive_float(features.get("cjk_visual_run_height"))
-        leading_height_ratio = _positive_float(features.get("leading_record_height_ratio"))
-        single_cjk = _candidate_has_single_cjk_identity(item)
-        oversized_cjk = bool(
-            single_cjk
-            and (
-                bool(features.get("cjk_oversized_recovery"))
-                or (leading_height_ratio is not None and leading_height_ratio >= 1.45)
-                or (
-                    visual_run_height is not None
-                    and line_height_reference is not None
-                    and visual_run_height / line_height_reference >= 1.45
-                )
-                or (
-                    box_height is not None
-                    and line_height_reference is not None
-                    and box_height / line_height_reference >= 1.45
-                )
-            )
-        )
-
-        entries.append(Entry(
-            word=str(item.get("word", "")),
-            x=int(item.get("source_x", 0)),
-            y=int(item.get("source_y", 0)),
-            confidence=(float(item.get("confidence")) if item.get("confidence") is not None else None),
-            ocr_source=engine_name,
-            alphabetical_warning=str(item.get("alphabetical_warning", "")),
-            candidate_id=str(item.get("candidate_id", "")),
-            final_engine=engine_name,
-            issue_type=",".join(str(x) for x in item.get("issue_types", []) or []),
-            parser_score=(float(item.get("score")) if item.get("score") is not None else None),
-            manually_selected=bool(item.get("manual_override", False)),
-            ocr_box_height=box_height,
-            ocr_line_height_reference=line_height_reference,
-            ocr_visual_run_height=visual_run_height,
-            ocr_leading_height_ratio=leading_height_ratio,
-            ocr_single_cjk=bool(single_cjk),
-            ocr_oversized_cjk=oversized_cjk,
-        ))
-    return entries
+    return _review_finalization._entries_from_review_candidates(_review_finalization_deps(), review_candidates)
 
 
 def _update_project_quality_summary(
     cache_path: Path, summary: dict[str, Any], review_candidates: list[dict[str, Any]],
 ) -> None:
-    path = cache_path.parent / "_quality_summary.tsv"
-    with _QUALITY_SUMMARY_LOCK:
-        rows: dict[str, list[str]] = {}
-        if path.exists():
-            try:
-                for line in path.read_text(encoding="utf-8-sig").splitlines()[1:]:
-                    cols = line.split("\t")
-                    if cols and cols[0]:
-                        rows[cols[0]] = cols
-            except Exception:
-                rows = {}
-        page = cache_path.stem
-        issues = sum(1 for x in review_candidates if x.get("issue_types"))
-        needs_review = sum(1 for x in review_candidates if x.get("needs_review"))
-        selected = sum(1 for x in review_candidates if x.get("selected"))
-        vals = [
-            page, f"{float(summary.get('agreement', 0.0)):.4f}", summary.get("candidate_union", 0),
-            summary.get("paired", 0), summary.get("exact", 0), summary.get("similar", 0),
-            summary.get("conflict", 0), summary.get("paddle_only", 0), summary.get("tesseract_only", 0),
-            summary.get("lens_used", 0), summary.get("lens_only", 0), summary.get("triple_agree", 0),
-            summary.get("multi_engine_majority", 0),
-            selected, issues, needs_review,
-        ]
-        rows[page] = [_tsv_clean(v) for v in vals]
-        output = [_QUALITY_HEADER] + ["\t".join(rows[key]) for key in sorted(rows)]
-        _atomic_write_text(path, "\n".join(output) + "\n", encoding="utf-8")
+    return _review_finalization._update_project_quality_summary(_review_finalization_deps(), cache_path, summary, review_candidates)
+
+
+
+def _page_detection_deps() -> _page_detection.PageDetectionDeps:
+    """Capture current original OCR callbacks and policies for this invocation."""
+    return _page_detection.PageDetectionDeps(
+        load_headword_filter_rules=load_headword_filter_rules,
+        unwrap_column_band=unwrap_column_band,
+        run_paddle_band=run_paddle_band,
+        _records_to_canonical_band=_records_to_canonical_band,
+        run_tesseract_band_records=run_tesseract_band_records,
+        _recover_oversized_cjk_ocr_records=_recover_oversized_cjk_ocr_records,
+        _recover_image_first_oversized_cjk_records=_recover_image_first_oversized_cjk_records,
+        _suppress_raw_records_shadowed_by_verified_cjk_recovery=_suppress_raw_records_shadowed_by_verified_cjk_recovery,
+        filter_headword_records=filter_headword_records,
+        _attach_source_candidate_coordinates=_attach_source_candidate_coordinates,
+        _candidate_axis_v=_candidate_axis_v,
+        _cache_signature=_cache_signature,
+        _records_as_merged_lines=_records_as_merged_lines,
+        _candidate_rows=_candidate_rows,
+        _annotate_alphabetical_warnings=_annotate_alphabetical_warnings,
+        _apply_alphabetical_warnings_to_entries=_apply_alphabetical_warnings_to_entries,
+        _eligible_alignment_rows=_eligible_alignment_rows,
+        _pair_ocr_candidates=_pair_ocr_candidates,
+        _pairs_need_lens=_pairs_need_lens,
+        _make_ocr_pair=_make_ocr_pair,
+        _pair_with_lens_candidates=_pair_with_lens_candidates,
+        _issues_for_pair=_issues_for_pair,
+        _arbitrate_pair=_arbitrate_pair,
+        _apply_pair_engine_position=_apply_pair_engine_position,
+        _agreement_summary=_agreement_summary,
+        _atomic_write_json=_atomic_write_json,
+        compact_ocr_cache_payload=compact_ocr_cache_payload,
+        _regenerable_sidecars=_regenerable_sidecars,
+        _expand_original_y_fallback_candidates=_expand_original_y_fallback_candidates,
+        _enforce_position_variant_exclusivity=_enforce_position_variant_exclusivity,
+        _load_manual_selection_overrides=_load_manual_selection_overrides,
+        _apply_manual_selection_overrides=_apply_manual_selection_overrides,
+        _deduplicate_selected_cjk_review_candidates=_deduplicate_selected_cjk_review_candidates,
+        _entries_from_review_candidates=_entries_from_review_candidates,
+        _update_project_quality_summary=_update_project_quality_summary,
+        PROFILE_FILENAME=PROFILE_FILENAME,
+        effective_project_profile_id=effective_project_profile_id,
+        load_dictionary_profile=load_dictionary_profile,
+        resolved_tesseract_language=resolved_tesseract_language,
+        tesseract_status=tesseract_status,
+        run_google_lens=run_google_lens,
+        normalize_page_rgb=normalize_page_rgb,
+        OCRRecord=OCRRecord,
+        asdict=asdict,
+        _FINAL_LINE_DEDUP_RATIO=_FINAL_LINE_DEDUP_RATIO,
+    )
 
 
 def detect_paddle_headwords(
@@ -7967,520 +4155,12 @@ def detect_paddle_headwords(
     record_filter: Any | None = None,
 ) -> list[Entry]:
     """Run the mature multi-OCR dictionary headword pipeline."""
-    filter_records = record_filter or filter_headword_records
-    signature = _cache_signature(image, geometry, settings)
-    runtime_width = geometry.transform.canonical_size(image.size)[0]
-    pixel_scale = 1.0
-    canonical_character_height = int(settings.character_height)
-    user_rules = load_headword_filter_rules(filter_rules_path)
-    profile_path = filter_rules_path.parent / PROFILE_FILENAME if filter_rules_path else None
-    profile = load_dictionary_profile(
-        profile_path,
-        preset=effective_project_profile_id(settings, profile_path),
-        language=settings.ocr_language,
+    return _page_detection.detect_paddle_headwords(
+        _page_detection_deps(), image, geometry, settings,
+        cache_path=cache_path,
+        force_refresh=force_refresh,
+        engine=engine,
+        filter_rules_path=filter_rules_path,
+        page_sections=page_sections,
+        record_filter=record_filter,
     )
-    cached_columns: list[dict[str, Any]] | None = None
-    if cache_path and cache_path.exists() and not force_refresh:
-        try:
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            if cached.get("signature") == signature:
-                cached_columns = list(cached.get("columns") or [])
-        except (OSError, ValueError, TypeError):
-            cached_columns = None
-
-    report_columns: list[dict[str, Any]] = []
-    # Main-window engine checkboxes are authoritative. Arbitration is applied
-    # only among engines that the user explicitly enabled.
-    use_paddle = bool(getattr(settings, "paddle_use_paddleocr", True))
-    use_tesseract = bool(settings.paddle_compare_tesseract or settings.paddle_tesseract_rescue)
-    tess_language = resolved_tesseract_language(settings)
-    tess_availability = tesseract_status(settings.ocr_executable, tess_language) if use_tesseract else {}
-    raw_tesseract_cache = None
-    if (
-        use_tesseract and cache_path is not None
-        and bool(getattr(settings, "ocr_cache_tesseract_raw", False))
-    ):
-        from .tesseract_raw_cache import TesseractRawCache
-        raw_tesseract_cache = TesseractRawCache(
-            cache_path, signature, language=tess_language,
-            executable=str(settings.ocr_executable),
-            auto_psm=bool(settings.paddle_tesseract_auto_psm),
-            fixed_psm=int(settings.paddle_tesseract_psm),
-            vertical=str(getattr(settings, "layout_writing_mode", "")).startswith("vertical"),
-            engine_status=tess_availability,
-            force_refresh=force_refresh,
-        )
-    lens_mode = str(settings.paddle_lens_mode or "off").strip().lower()
-    if not bool(getattr(settings, "paddle_enable_lens", False)):
-        lens_mode = "off"
-    if lens_mode not in {"off", "diagnostic", "conflict", "full"}:
-        lens_mode = "off"
-    if not (use_paddle or use_tesseract or lens_mode != "off"):
-        raise RuntimeError("至少选择一个 OCR 引擎后才能运行 OCR 画线。")
-
-    # Build the full-page RGB array once per OCR invocation.  Column-band
-    # extraction used to reconvert the whole page for every band, which raised
-    # peak memory substantially on high-resolution scans.  This object is local
-    # to the current page/call, so zoom changes, page changes, or later parameter
-    # edits can never reuse pixels from another page.
-    oriented = normalize_page_rgb(image)
-    shared_source_rgb = np.asarray(oriented)
-
-    for col, canonical_u in enumerate(geometry.column_starts):
-        band, source_top, left_margin = unwrap_column_band(
-            image, geometry, col, settings, source_rgb=shared_source_rgb,
-        )
-        separator_width = max(24, int(geometry.column_widths[col] + left_margin))
-        separator_band, _, _ = unwrap_column_band(
-            image, geometry, col, settings, source_width=separator_width,
-            source_rgb=shared_source_rgb,
-        )
-        transform_kind = geometry.transform.kind
-        analysis_band = geometry.transform.canonical_image_for_analysis(band)
-        analysis_separator_band = geometry.transform.canonical_image_for_analysis(separator_band)
-
-        if cached_columns is not None and col < len(cached_columns):
-            records = [OCRRecord(
-                text=str(item["text"]),
-                confidence=float(item["confidence"]),
-                box=tuple(int(value) for value in item["box"]),  # type: ignore[arg-type]
-                recovery=str(item.get("recovery", "") or ""),
-                recovery_source_text=str(
-                    item.get("recovery_source_text", "") or ""
-                ),
-                parent_box=(
-                    tuple(int(value) for value in item["parent_box"])
-                    if item.get("parent_box") else None
-                ),
-            ) for item in cached_columns[col].get("ocr_records", [])]
-        elif use_paddle:
-            source_records = run_paddle_band(band, settings, engine=engine)
-            records = _records_to_canonical_band(
-                source_records, band.size, transform_kind
-            )
-        else:
-            records = []
-
-        # Preserve raw Paddle records as the cache contract. Multi-entry CJK
-        # recovery is Profile-dependent candidate interpretation and therefore
-        # must be recomputed from raw records whenever Profile settings change.
-        raw_paddle_records = list(records)
-        oversized_recovery: list[dict[str, Any]] = []
-        if use_paddle:
-            if records:
-                records, giant_box_recovery = _recover_oversized_cjk_ocr_records(
-                    records,
-                    analysis_band,
-                    settings,
-                    profile,
-                    engine=engine,
-                    pixel_scale=pixel_scale,
-                )
-                oversized_recovery.extend(giant_box_recovery)
-            records, image_first_recovery = _recover_image_first_oversized_cjk_records(
-                records,
-                analysis_band,
-                settings,
-                profile,
-                engine=engine,
-                pixel_scale=pixel_scale,
-            )
-            oversized_recovery.extend(image_first_recovery)
-            records, recovery_duplicate_suppression = (
-                _suppress_raw_records_shadowed_by_verified_cjk_recovery(
-                    records
-                )
-            )
-            oversized_recovery.extend(recovery_duplicate_suppression)
-
-        paddle_lines = _records_as_merged_lines(records, settings)
-        paddle_full_text = "\n".join(line.text for line in paddle_lines)
-        paddle_entries, diagnostics = filter_records(
-            records, analysis_band, source_top, canonical_u, settings,
-            separator_band=analysis_separator_band, user_rules=user_rules, engine_name="paddle", profile=profile,
-            pixel_scale=pixel_scale,
-        )
-        if oversized_recovery and diagnostics:
-            meta = diagnostics[0].get("meta")
-            if isinstance(meta, dict):
-                meta["oversized_multi_entry_recovery"] = oversized_recovery
-        _attach_source_candidate_coordinates(diagnostics, geometry, col)
-        for entry in paddle_entries:
-            entry.x, entry.y = geometry.canonical_to_source(entry.x, entry.y)
-
-        tess_payload: dict[str, Any] = {
-            "enabled": use_tesseract,
-            "rescue_enabled": bool(settings.paddle_tesseract_rescue),
-            "arbitration_enabled": bool(settings.paddle_dual_ocr_arbitration),
-            "language": tess_language,
-            "psm": settings.paddle_tesseract_psm,
-            "auto_psm": bool(settings.paddle_tesseract_auto_psm),
-            "availability": tess_availability,
-            "variants": [],
-            "full_text": "",
-            "records": [],
-            "candidates": [],
-            "accepted_count": 0,
-            "error": "",
-        }
-        tess_entries: list[Entry] = []
-        tess_diagnostics: list[dict[str, Any]] = []
-        skip_secondary_diagnostic = False
-        if bool(getattr(settings, "ocr_lazy_tesseract_diagnostics", False)):
-            from .ocr_lazy_secondary import can_skip_tesseract_diagnostic_column
-            skip_secondary_diagnostic = can_skip_tesseract_diagnostic_column(
-                diagnostics, enabled=True, paddle_enabled=use_paddle,
-                tesseract_enabled=use_tesseract,
-                rescue_enabled=bool(settings.paddle_tesseract_rescue),
-                arbitration_enabled=bool(settings.paddle_dual_ocr_arbitration),
-                lens_mode=lens_mode,
-            )
-        if skip_secondary_diagnostic:
-            tess_payload["skipped"] = True
-            tess_payload["skip_reason"] = "diagnostic_only_high_trust_paddle_column"
-        if use_tesseract and not skip_secondary_diagnostic:
-            if str(getattr(settings, "layout_writing_mode", "horizontal-tb")).startswith("vertical"):
-                psm_values = [5]
-            else:
-                psm_values = [4, 6] if settings.paddle_tesseract_auto_psm else [max(3, int(settings.paddle_tesseract_psm))]
-            variants: list[tuple[tuple[float, ...], int, list[OCRRecord], str, list[Entry], list[dict[str, Any]]]] = []
-            errors: list[str] = []
-            for psm in dict.fromkeys(psm_values):
-                try:
-                    cached_tess = (
-                        raw_tesseract_cache.read(col, psm)
-                        if raw_tesseract_cache is not None else None
-                    )
-                    if cached_tess is None:
-                        source_candidate_records, candidate_text = run_tesseract_band_records(
-                            band, settings, psm_override=psm
-                        )
-                        candidate_records = _records_to_canonical_band(
-                            source_candidate_records, band.size, transform_kind
-                        )
-                        if raw_tesseract_cache is not None:
-                            raw_tesseract_cache.record(
-                                col, psm, [asdict(record) for record in candidate_records],
-                                candidate_text,
-                            )
-                    else:
-                        raw_records, candidate_text = cached_tess
-                        candidate_records = [
-                            OCRRecord(
-                                text=str(raw["text"]),
-                                confidence=float(raw["confidence"]),
-                                box=tuple(int(v) for v in raw["box"]),
-                                recovery=str(raw.get("recovery", "") or ""),
-                                recovery_source_text=str(raw.get("recovery_source_text", "") or ""),
-                                parent_box=(
-                                    tuple(int(v) for v in raw["parent_box"])
-                                    if raw.get("parent_box") else None
-                                ),
-                            )
-                            for raw in raw_records
-                        ]
-                    candidate_entries, candidate_diagnostics = filter_records(
-                        candidate_records, analysis_band, source_top, canonical_u, settings,
-                        separator_band=analysis_separator_band, user_rules=user_rules,
-                        engine_name="tesseract", profile=profile,
-                        pixel_scale=pixel_scale,
-                    )
-                    _attach_source_candidate_coordinates(
-                        candidate_diagnostics, geometry, col,
-                    )
-                    for entry in candidate_entries:
-                        entry.x, entry.y = geometry.canonical_to_source(entry.x, entry.y)
-                    structural = sum(
-                        1 for row in _candidate_rows(candidate_diagnostics)
-                        if (row.get("features", {}) or {}).get("structural_cue")
-                    )
-                    mean_conf = (
-                        sum(record.confidence for record in candidate_records) / len(candidate_records)
-                        if candidate_records else 0.0
-                    )
-                    rank = (float(len(candidate_entries)), float(structural), mean_conf, float(len(candidate_records)))
-                    variants.append((rank, psm, candidate_records, candidate_text, candidate_entries, candidate_diagnostics))
-                    tess_payload["variants"].append({
-                        "psm": psm, "records": len(candidate_records),
-                        "accepted": len(candidate_entries), "structural": structural,
-                        "mean_confidence": round(mean_conf, 4),
-                    })
-                except Exception as exc:
-                    errors.append(f"PSM {psm}: {exc}")
-                    tess_payload["variants"].append({"psm": psm, "error": str(exc)})
-            if variants:
-                _rank, chosen_psm, tess_records, tess_full_text, tess_entries, tess_diagnostics = max(variants, key=lambda item: item[0])
-                tess_payload.update({
-                    "psm": chosen_psm,
-                    "full_text": tess_full_text,
-                    "records": [asdict(record) for record in tess_records],
-                    "candidates": tess_diagnostics,
-                    "accepted_count": len(tess_entries),
-                })
-            else:
-                tess_payload["error"] = " | ".join(errors) or str(tess_availability.get("error") or "Tesseract 不可用")
-
-        if skip_secondary_diagnostic:
-            tess_payload["accepted_count"] = 0
-        compare_tolerance = max(
-            4,
-            round(
-                canonical_character_height
-                * max(0.35, settings.paddle_alignment_y_tolerance_ratio)
-            ),
-        )
-        pre_pairs = (
-            _pair_ocr_candidates(diagnostics, tess_diagnostics, compare_tolerance, settings.paddle_alignment_min_similarity)
-            if tess_diagnostics else [
-                _make_ocr_pair(item, None, "paddle_only_no_secondary")
-                for item in _eligible_alignment_rows(diagnostics)
-            ]
-        )
-        lens_attempted = lens_mode in {"diagnostic", "full"} or (
-            lens_mode == "conflict" and (_pairs_need_lens(pre_pairs) or not pre_pairs)
-        )
-        # Lens language is deliberately derived from the active headword OCR
-        # language. Keep the persisted legacy field only for compatibility.
-        lens_language = str(
-            getattr(settings, "ocr_language", "")
-            or getattr(settings, "paddle_lens_language", "")
-            or ""
-        )
-        lens_payload: dict[str, Any] = {
-            "enabled": lens_mode != "off", "mode": lens_mode, "attempted": lens_attempted,
-            "language": lens_language, "version": "", "full_text": "",
-            "records": [], "candidates": [], "accepted_count": 0, "error": "",
-            "confidence_source": "neutral_default; typography_from_original_bbox",
-        }
-        if lens_attempted:
-            try:
-                raw_lens_records, lens_full_text, lens_version = run_google_lens(
-                    band, language=lens_language,
-                    timeout=settings.paddle_lens_timeout,
-                    default_confidence=settings.paddle_lens_default_confidence,
-                )
-                source_lens_records = [
-                    OCRRecord(text, confidence, box) for text, confidence, box in raw_lens_records
-                ]
-                lens_records = _records_to_canonical_band(
-                    source_lens_records, band.size, transform_kind
-                )
-                lens_entries, lens_diagnostics = filter_records(
-                    lens_records, analysis_band, source_top, canonical_u, settings,
-                    separator_band=analysis_separator_band, user_rules=user_rules,
-                    engine_name="lens", profile=profile,
-                )
-                _attach_source_candidate_coordinates(
-                    lens_diagnostics, geometry, col,
-                )
-                lens_payload.update({
-                    "version": lens_version, "full_text": lens_full_text,
-                    "records": [asdict(record) for record in lens_records],
-                    "candidates": lens_diagnostics, "accepted_count": len(lens_entries),
-                })
-            except Exception as exc:
-                lens_payload["error"] = str(exc)
-
-        report_columns.append({
-            "column": col,
-            "_column_axis_u": int(canonical_u),
-            "_top_axis_v": int(source_top),
-            "band_size": list(band.size),
-            "ocr_records": [asdict(record) for record in raw_paddle_records],
-            "paddle_effective_records": [
-                asdict(record) for record in records
-            ],
-            "paddle_full_text": paddle_full_text,
-            "paddle_merged_lines": [
-                {
-                    "text": line.text,
-                    "confidence": round(line.confidence, 6),
-                    "box": list(line.box),
-                    "members": [asdict(member) for member in line.records],
-                    "logical_repairs": list(line.logical_repairs),
-                }
-                for line in paddle_lines
-            ],
-            "candidates": diagnostics,
-            "paddle_accepted_count": len(paddle_entries),
-            "tesseract": tess_payload,
-            "lens": lens_payload,
-            # v2 fills these after alphabetical annotation so arbitration sees
-            # the warning metadata from both engines.
-            "ocr_y_comparison": [],
-            "review_candidates": [],
-        })
-
-    # Alphabetical order remains a weak warning only. It is computed before OCR
-    # arbitration so a suspicious engine result can contribute to review issues.
-    alphabetical_warnings = _annotate_alphabetical_warnings(
-        report_columns, page_sections,
-        top_v=geometry.top, bottom_v=geometry.bottom,
-    )
-
-    review_candidates: list[dict[str, Any]] = []
-    for col in report_columns:
-        col_index = int(col.get("column", 0))
-        canonical_u = int(col.get("_column_axis_u", 0))
-        band_width = max(
-            1,
-            int((col.get("band_size") or [settings.paddle_band_width])[0]),
-        )
-        source_line_height = max(1.0, float(canonical_character_height))
-        compare_tolerance = max(
-            4,
-            round(source_line_height * max(0.35, settings.paddle_alignment_y_tolerance_ratio)),
-        )
-        final_line_dedup_tolerance = max(2, round(source_line_height * _FINAL_LINE_DEDUP_RATIO))
-        tess = col.get("tesseract", {}) or {}
-        tess_rows = list(tess.get("candidates", []) or []) if use_tesseract and not tess.get("error") else []
-        if tess_rows:
-            pairs = _pair_ocr_candidates(
-                col.get("candidates", []), tess_rows, compare_tolerance,
-                settings.paddle_alignment_min_similarity,
-            )
-        else:
-            pairs = [
-                _make_ocr_pair(item, None, "paddle_only_no_secondary")
-                for item in _eligible_alignment_rows(col.get("candidates", []))
-            ]
-        lens = col.get("lens", {}) or {}
-        lens_rows = list(lens.get("candidates", []) or []) if lens.get("attempted") and not lens.get("error") else []
-        if lens_rows:
-            pairs = _pair_with_lens_candidates(
-                pairs, lens_rows, compare_tolerance,
-                settings.paddle_alignment_min_similarity,
-            )
-        col["ocr_y_comparison"] = pairs
-
-        column_review: list[dict[str, Any]] = []
-        if settings.paddle_dual_ocr_arbitration or not tess_rows:
-            for pair in pairs:
-                column_review.append(_arbitrate_pair(pair, col_index, canonical_u, settings, geometry=geometry))
-        else:
-            # Compatibility mode: Paddle remains authoritative; optional legacy
-            # Tesseract rescue can still promote structurally strong missing rows.
-            paddle_selected_v = {
-                int(_candidate_axis_v(c) or 0)
-                for c in _candidate_rows(col.get("candidates", [])) if c.get("accepted")
-            }
-            for pair in pairs:
-                item = _arbitrate_pair(pair, col_index, canonical_u, settings, geometry=geometry)
-                py = pair.get("paddle_y")
-                if py is not None:
-                    item["selected"] = int(py) in paddle_selected_v
-                    item["final_engine"] = "paddle"
-                    item["word"] = str(pair.get("paddle_lemma", ""))
-                    _apply_pair_engine_position(
-                        item, pair, "paddle", col_index, canonical_u, geometry,
-                    )
-                    item["confidence"] = pair.get("paddle_conf")
-                    item["score"] = pair.get("paddle_score")
-                    item["decision_reason"] = "compat_paddle_authoritative"
-                elif settings.paddle_tesseract_rescue and pair.get("tesseract_accepted"):
-                    features = pair.get("tesseract_features", {}) or {}
-                    if features.get("structural_cue"):
-                        item["selected"] = True
-                        item["decision_reason"] = "compat_tesseract_rescue"
-                else:
-                    item["selected"] = False
-                # Recompute issue list after compatibility selection.
-                chosen = str(item.get("final_engine", ""))
-                item["issue_types"] = _issues_for_pair(pair, chosen, bool(item.get("needs_review")))
-                column_review.append(item)
-        for item in column_review:
-            item["line_dedup_tolerance"] = final_line_dedup_tolerance
-            item["line_height_reference"] = round(source_line_height, 3)
-        col["review_candidates"] = column_review
-        review_candidates.extend(column_review)
-
-    # Preserve the pre-refinement marker Y as an unchecked fallback candidate.
-    # This is added only after OCR arbitration so it cannot influence engine
-    # pairing or candidate scoring.
-    original_y_fallbacks = _expand_original_y_fallback_candidates(review_candidates)
-
-    # Manual checkbox/review choices have the highest final-selection priority,
-    # while parser/OCR data stays untouched for reproducibility.
-    overrides = _load_manual_selection_overrides(cache_path)
-    _apply_manual_selection_overrides(review_candidates, overrides)
-    _enforce_position_variant_exclusivity(review_candidates)
-    cjk_duplicates_merged = _deduplicate_selected_cjk_review_candidates(review_candidates)
-    all_entries = _entries_from_review_candidates(review_candidates)
-    _apply_alphabetical_warnings_to_entries(report_columns, all_entries)
-
-    agreement = _agreement_summary(review_candidates)
-    if not use_tesseract and lens_mode == "off":
-        agreement["agreement"] = 1.0
-    agreement["secondary_diagnostic_columns_skipped"] = sum(
-        1 for col in report_columns
-        if bool((col.get("tesseract", {}) or {}).get("skipped"))
-    )
-    agreement["selected"] = sum(1 for item in review_candidates if item.get("selected"))
-    agreement["cjk_duplicates_merged"] = cjk_duplicates_merged
-    agreement["original_y_fallbacks"] = original_y_fallbacks
-    agreement["issues"] = sum(
-        1 for item in review_candidates
-        if str(item.get("position_variant", "refined")) != "original" and item.get("issue_types")
-    )
-    agreement["needs_review"] = sum(
-        1 for item in review_candidates
-        if str(item.get("position_variant", "refined")) != "original" and item.get("needs_review")
-    )
-
-    # Keep per-column selected count for readers/tools that used the v1 format.
-    for col in report_columns:
-        col["accepted_count"] = sum(1 for item in col.get("review_candidates", []) if item.get("selected"))
-
-    if cache_path:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "format": "picture-capture-headwords-v3",
-            "signature": signature,
-            "coordinate_space": "source_image_pixels",
-            "filter_rules_path": str(filter_rules_path) if filter_rules_path else "",
-            "filter_rule_count": len(user_rules),
-            "dictionary_profile": {
-                "key": profile.key,
-                "name": profile.name,
-                "family": profile.family,
-                "parser_modes": list(profile.parser_modes),
-                "path": str(profile_path) if profile_path and profile_path.exists() else "bundled",
-                "pos_labels": len(profile.pos_labels),
-                "metadata_labels": len(profile.metadata_labels),
-            },
-            "dual_ocr": {
-                "paddleocr": use_paddle,
-                "tesseract_compare": use_tesseract,
-                "tesseract_rescue": bool(settings.paddle_tesseract_rescue),
-                "arbitration": bool(settings.paddle_dual_ocr_arbitration),
-                "tesseract_language": tess_language,
-                "tesseract_psm": settings.paddle_tesseract_psm,
-                "tesseract_auto_psm": bool(settings.paddle_tesseract_auto_psm),
-                "tesseract_status": tess_availability,
-                "google_lens_mode": lens_mode,
-                "google_lens_language": lens_language,
-            },
-            "alphabetical_warnings": alphabetical_warnings,
-            "page_quality": agreement,
-            "review_candidates": review_candidates,
-            "manual_override_count": len(overrides),
-            "final_entries": [asdict(entry) for entry in all_entries],
-            "columns": report_columns,
-        }
-        # Persist a compact reusable cache. Rich engine-by-engine diagnostics are
-        # intentionally runtime-only; historically duplicating them into five
-        # text/TSV sidecars made large dictionary projects grow unnecessarily.
-        payload = compact_ocr_cache_payload(payload)
-        _atomic_write_json(cache_path, payload)
-        for obsolete in _regenerable_sidecars(cache_path):
-            obsolete.unlink(missing_ok=True)
-        _update_project_quality_summary(cache_path, agreement, review_candidates)
-        if raw_tesseract_cache is not None:
-            try:
-                raw_tesseract_cache.save()
-            except OSError:
-                # A failed *optional* engine cache must never discard a valid
-                # final OCR detection or saved primary cache.
-                pass
-
-    return all_entries

@@ -6,7 +6,7 @@ import pickle
 from PIL import Image
 
 from picture_capture.models import AppSettings, PolygonRegion
-from picture_capture.layout_illustration_mask import (
+from picture_capture.layout.illustration_mask import (
     IllustrationMaskStats,
     SETTING_NAME,
     layout_mask_region_is_large_enough,
@@ -212,7 +212,7 @@ def test_static_settings_schema_owns_mask_checkbox_before_gui_composition():
 
 def test_static_layout_cache_key_tracks_mask_setting_without_runtime_wrapper():
     from types import SimpleNamespace
-    from picture_capture.layout_visualization_ui import _layout_cache_key
+    from picture_capture.ui.layout_visualization_ui import _layout_cache_key
 
     class FakeApp:
         image = object()
@@ -267,8 +267,8 @@ def _understanding(reason="base"):
 
 def test_static_page_mask_disabled_preserves_original_image_identity(monkeypatch):
     from picture_capture import processing
-    from picture_capture import layout_core_understanding
-    from picture_capture import layout_illustration_mask as masking
+    from picture_capture.layout import core_understanding as layout_core_understanding
+    from picture_capture.layout import illustration_mask as masking
 
     original = object()
     seen = []
@@ -297,8 +297,8 @@ def test_static_page_mask_disabled_preserves_original_image_identity(monkeypatch
 
 def test_static_page_mask_enabled_passes_copy_appends_reason_and_closes(monkeypatch):
     from picture_capture import processing
-    from picture_capture import layout_core_understanding
-    from picture_capture import layout_illustration_mask as masking
+    from picture_capture.layout import core_understanding as layout_core_understanding
+    from picture_capture.layout import illustration_mask as masking
 
     original = object()
     masked = _ClosableAnalysisImage()
@@ -332,8 +332,9 @@ def test_static_page_mask_enabled_passes_copy_appends_reason_and_closes(monkeypa
 
 
 def test_static_page_mask_failure_fails_open_in_full_understanding(monkeypatch):
-    from picture_capture import processing, layout_composition
-    from picture_capture import layout_illustration_mask as masking
+    from picture_capture import processing
+    from picture_capture.layout import composition as layout_composition
+    from picture_capture.layout import illustration_mask as masking
 
     original = object()
     seen = []
@@ -365,8 +366,9 @@ def test_static_page_mask_failure_fails_open_in_full_understanding(monkeypatch):
 
 
 def test_static_page_mask_closes_copy_when_understanding_raises(monkeypatch):
-    from picture_capture import processing, layout_composition
-    from picture_capture import layout_illustration_mask as masking
+    from picture_capture import processing
+    from picture_capture.layout import composition as layout_composition
+    from picture_capture.layout import illustration_mask as masking
 
     masked = _ClosableAnalysisImage()
     monkeypatch.setattr(processing, "_ensure_layout_runtime", lambda: None)
@@ -394,8 +396,8 @@ def test_static_page_mask_closes_copy_when_understanding_raises(monkeypatch):
 
 def test_existing_ppp_mask_never_redetects_or_rewrites(tmp_path, monkeypatch):
     import numpy as np
-    from picture_capture.formats import write_ppp
-    from picture_capture.project_storage import ppp_write_path_for_image
+    from picture_capture.io.formats import write_ppp
+    from picture_capture.persistence.project_storage import ppp_write_path_for_image
     page = tmp_path / "page.png"
     Image.new("RGB", (400, 300), (20, 30, 40)).save(page)
     ppp = ppp_write_path_for_image(page)
@@ -436,8 +438,8 @@ def test_existing_ppp_missing_is_error_not_implicit_scan(tmp_path):
 
 
 def test_automatic_layout_mask_persists_detected_regions_once(tmp_path, monkeypatch):
-    from picture_capture.formats import read_ppp
-    from picture_capture.project_storage import ppp_read_path_for_image
+    from picture_capture.io.formats import read_ppp
+    from picture_capture.persistence.project_storage import ppp_read_path_for_image
     import picture_capture.processing_core as core
     page = tmp_path / "auto.png"
     Image.new("RGB", (400, 300), "white").save(page)

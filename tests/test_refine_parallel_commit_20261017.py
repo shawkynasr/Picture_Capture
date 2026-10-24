@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from picture_capture import marker_refinement_parallel as parallel
+from picture_capture.refinement import parallel as parallel
 from picture_capture.models import AppSettings
 
 
@@ -19,7 +19,7 @@ def test_reuse_environment_worker_setting_with_refine_memory_cap():
 
 
 def test_auto_layout_refinement_serializes_gpu_model_even_with_six_cpu_workers():
-    from picture_capture.dictionary_page_layout_policy import AUTO_LAYOUT_FIELDS
+    from picture_capture.design.layout_policy import AUTO_LAYOUT_FIELDS
 
     settings = AppSettings()
     settings.ordinary_auto_layout = True
@@ -63,10 +63,10 @@ def test_auto_layout_refinement_serializes_gpu_model_even_with_six_cpu_workers()
 
 def test_auto_layout_refinement_uses_547_multiworker_spawn_dispatcher():
     source = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
+        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "selected_marker_actions.py"
     ).read_text(encoding="utf-8")
-    scope = source.split("    def refine_lines_selected_scope(", 1)[1].split(
-        "    def ocr_ordinary_lines_text_selected_scope(", 1
+    scope = source.split("def refine_lines_selected_scope(", 1)[1].split(
+        "def ocr_ordinary_lines_text_selected_scope(", 1
     )[0]
     assert "fixed_half_gutter=fixed_half_gutter" in scope
     assert "configured_refine_workers(" in scope
@@ -75,8 +75,13 @@ def test_auto_layout_refinement_uses_547_multiworker_spawn_dispatcher():
     assert "single_process_model" not in scope
     assert "_start_parallel_batch_task(" in scope
 
-    dispatcher = source.split("    def _start_parallel_batch_task(", 1)[1].split(
-        "    def _poll_batch_queue(", 1
+    batch_owner = (
+        Path(__file__).resolve().parents[1] / "src" / "picture_capture"
+        / "ui" / "batch_workflow.py"
+    ).read_text(encoding="utf-8")
+    assert "return _batch_workflow._start_parallel_batch_task(" in (Path(__file__).resolve().parents[1] / "src/picture_capture/app.py").read_text(encoding="utf-8")
+    dispatcher = batch_owner.split("def _start_parallel_batch_task(", 1)[1].split(
+        "def _poll_batch_queue(", 1
     )[0]
     assert "and not single_process_model" not in dispatcher
     assert "if respect_cpu_workers and int(max_workers) > 0" in dispatcher
@@ -142,7 +147,7 @@ def prepared_page(tmp_path, monkeypatch):
 
 def test_spawn_page_computes_without_writing_and_parent_preserves_text(prepared_page):
     page, pdic, original = prepared_page
-    computed = parallel.refine_page_job(str(page), AppSettings(), 7)
+    computed = parallel.refine_page_job(str(page), AppSettings(ordinary_auto_layout=False), 7)
     assert "fingerprints" in computed
     assert pdic.read_bytes() == original
     saved = parallel.commit_refined_page_result(
@@ -158,13 +163,13 @@ def test_spawn_page_computes_without_writing_and_parent_preserves_text(prepared_
 
 def test_changed_pdic_or_page_blocks_commit(prepared_page):
     page, pdic, original = prepared_page
-    result = parallel.refine_page_job(str(page), AppSettings(), 7)
+    result = parallel.refine_page_job(str(page), AppSettings(ordinary_auto_layout=False), 7)
     pdic.write_bytes(original.replace(b"manual", b"human!"))
     outcome = parallel.commit_refined_page_result(7, result)
     assert outcome["skipped"] == 1
     assert pdic.read_bytes().startswith(b"human!")
     pdic.write_bytes(original)
-    result = parallel.refine_page_job(str(page), AppSettings(), 7)
+    result = parallel.refine_page_job(str(page), AppSettings(ordinary_auto_layout=False), 7)
     image_bytes = page.read_bytes()
     page.write_bytes(image_bytes + b"external")
     assert parallel.commit_refined_page_result(7, result)["skipped"] == 1
@@ -172,7 +177,7 @@ def test_changed_pdic_or_page_blocks_commit(prepared_page):
 
 
 def test_ppp_section_or_review_change_blocks_commit(prepared_page):
-    from picture_capture.project_storage import (
+    from picture_capture.persistence.project_storage import (
         ppp_write_path_for_image, page_sections_path_for_image,
         simplified_review_path_for_image,
     )
@@ -183,7 +188,7 @@ def test_ppp_section_or_review_change_blocks_commit(prepared_page):
         sidecar.parent.mkdir(parents=True, exist_ok=True)
         if sidecar.exists():
             sidecar.unlink()
-        result = parallel.refine_page_job(str(page), AppSettings(), 7)
+        result = parallel.refine_page_job(str(page), AppSettings(ordinary_auto_layout=False), 7)
         sidecar.write_text("human change", encoding="utf-8")
         assert parallel.commit_refined_page_result(7, result)["skipped"] == 1
         assert pdic.read_bytes() == original
@@ -192,7 +197,7 @@ def test_ppp_section_or_review_change_blocks_commit(prepared_page):
 
 def test_manual_ownership_conflict_does_not_publish(prepared_page):
     page, pdic, original = prepared_page
-    result = parallel.refine_page_job(str(page), AppSettings(), 7)
+    result = parallel.refine_page_job(str(page), AppSettings(ordinary_auto_layout=False), 7)
     out = parallel.commit_refined_page_result(
         7, result, ownership_check=lambda _: False,
     )
@@ -203,7 +208,7 @@ def test_manual_ownership_conflict_does_not_publish(prepared_page):
 def test_no_existing_pdic_does_not_create_new_file(tmp_path):
     page = tmp_path / "empty.png"
     Image.new("RGB", (100, 120), "white").save(page)
-    result = parallel.refine_page_job(str(page), AppSettings(), 0)
+    result = parallel.refine_page_job(str(page), AppSettings(ordinary_auto_layout=False), 0)
     assert result["skipped"] == 1
     assert parallel.commit_refined_page_result(0, result)["skipped"] == 1
     assert not page.with_suffix(".pdic").exists()
@@ -219,16 +224,16 @@ def test_same_coords_never_replace_original(prepared_page, monkeypatch):
                             "limited": 0, "unverified": 0}
         ),
     )
-    raw = parallel.refine_page_job(str(page), AppSettings(), 7)
+    raw = parallel.refine_page_job(str(page), AppSettings(ordinary_auto_layout=False), 7)
     assert parallel.commit_refined_page_result(7, raw)["saved"] == 0
     assert pdic.read_bytes() == original
 
 
 def test_parallel_parent_coordinator_gui_contract():
-    path = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
+    path = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "selected_marker_actions.py"
     code = path.read_text(encoding="utf-8")
-    snippet = code.split("    def refine_lines_selected_scope(", 1)[1].split(
-        "    def ocr_ordinary_lines_text_selected_scope(", 1
+    snippet = code.split("def refine_lines_selected_scope(", 1)[1].split(
+        "def ocr_ordinary_lines_text_selected_scope(", 1
     )[0]
     assert "_start_parallel_batch_task(" in snippet
     assert "foreground_page_edit=True, allow_pdic_edits=True" in snippet
@@ -240,9 +245,9 @@ def test_parallel_parent_coordinator_gui_contract():
 
 
 def test_replace_failure_does_not_modify_pdic_or_leave_temp(prepared_page, monkeypatch):
-    from picture_capture import marker_refinement_parallel as module
+    from picture_capture.refinement import parallel as module
     page, pdic, original = prepared_page
-    computed = module.refine_page_job(str(page), AppSettings(), 7)
+    computed = module.refine_page_job(str(page), AppSettings(ordinary_auto_layout=False), 7)
 
     def injected_failure(*_args, **_kwargs):
         raise PermissionError("injected atomic replace failure")
@@ -264,6 +269,6 @@ def test_unparseable_original_bytes_do_not_normalize_pdic():
 
 def test_wrong_page_identity_refuses_commit(prepared_page):
     page, pdic, original = prepared_page
-    computed = parallel.refine_page_job(str(page), AppSettings(), 7)
+    computed = parallel.refine_page_job(str(page), AppSettings(ordinary_auto_layout=False), 7)
     assert parallel.commit_refined_page_result(8, computed)["skipped"] == 1
     assert pdic.read_bytes() == original

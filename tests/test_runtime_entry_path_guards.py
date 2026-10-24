@@ -10,13 +10,13 @@ from PIL import Image
 
 from picture_capture import processing as processing_module
 from picture_capture.models import AppSettings
-from picture_capture.ocr_action_guard import (
+from picture_capture.ocr.action_guard import (
     _ineffective_lens_only_selection,
     guard_ocr_action_selection,
 )
-from picture_capture.ordinary_quick_settings import _apply_quick_settings_for_ordinary
+from picture_capture.ordinary.quick_settings import _apply_quick_settings_for_ordinary
 from picture_capture.ui.settings import schema as settings_schema
-from picture_capture.ui_terminology import normalize_ui_text
+from picture_capture.ui.terminology_compat import normalize_ui_text
 
 
 class _Var:
@@ -120,9 +120,8 @@ def test_gui_composition_no_longer_installs_ocr_guard_and_actions_call_it_static
     app = (root / "src" / "picture_capture" / "app.py").read_text(encoding="utf-8")
 
     assert controller.count("guard_ocr_action_selection(app)") >= 2
-    start = app.index("    def ocr_ordinary_lines_text_selected_scope")
-    end = app.index("\n    def ", start + 8)
-    existing_marker_action = app[start:end]
+    owner_source = (root / "src/picture_capture/ui/selected_marker_actions.py").read_text(encoding="utf-8")
+    existing_marker_action = owner_source.split("def ocr_ordinary_lines_text_selected_scope(", 1)[1]
     assert "guard_ocr_action_selection(self)" in existing_marker_action
     assert existing_marker_action.index("guard_ocr_action_selection(self)") < (
         existing_marker_action.index("self.guard()")
@@ -188,7 +187,7 @@ def test_gui_composition_no_longer_installs_ordinary_action_runtime():
         Path(__file__).resolve().parents[1]
         / "src"
         / "picture_capture"
-        / "ordinary_quick_settings.py"
+        / "ordinary" / "quick_settings.py"
     ).read_text(encoding="utf-8")
     assert "def install_ordinary_action_runtime" not in ordinary_helper_source
     assert "def _apply_quick_settings_for_ordinary" in ordinary_helper_source
@@ -303,7 +302,7 @@ def test_spawn_worker_uses_core_owned_sidecar_pdic_composition():
     assert "install_layout_row_recovery_runtime" not in worker
     assert "install_layout_column_drift_runtime()" not in worker
     policy = (
-        root / "src" / "picture_capture" / "dictionary_page_layout_policy.py"
+        root / "src" / "picture_capture" / "design/layout_policy.py"
     ).read_text(encoding="utf-8")
     assert "finalize_layout_column_drift(" in policy
     assert "install_layout_rows_persistence_runtime()" not in worker

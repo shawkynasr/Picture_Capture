@@ -2,11 +2,11 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-from picture_capture.auxiliary_lines import (
+from picture_capture.crop.auxiliary_lines import (
     AuxiliaryLine, AuxiliaryLineEdits, auxiliary_line_path,
     read_auxiliary_lines, write_auxiliary_lines,
 )
-from picture_capture.auxiliary_crop_partition import partition_entry_pieces
+from picture_capture.crop.auxiliary_partition import partition_entry_pieces
 from picture_capture.processing_core import EntryCropPiecePlan
 
 
@@ -100,11 +100,18 @@ def test_preview_and_real_export_use_same_crop_planner():
     root = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
     app = (root / "app.py").read_text(encoding="utf-8")
     core = (root / "processing_core.py").read_text(encoding="utf-8")
+    owner = (root / "crop" / "page_workflow.py").read_text(encoding="utf-8")
     assert "auxiliary_lines=list(self._auxiliary_edits.lines)" in app
-    assert "pieces = partition_entry_pieces(" in core
-    assert "auxiliary_gaps=auxiliary_gaps" in core
-    assert core.count('read_auxiliary_lines(image_path)') >= 2
-    assert '"auxiliary-overlay"' in (root / "auxiliary_line_controller.py").read_text(encoding="utf-8")
+    # Crop planning and export are now physically owned by crop/page_workflow.
+    # Verify that both public entry points compose this same canonical owner.
+    assert "pieces = partition_entry_pieces(" in owner
+    assert "auxiliary_gaps=auxiliary_gaps" in owner
+    assert "return _page_workflow.build_page_crop_plan(" in core
+    assert "return _page_workflow.split_whole_entries(" in core
+    assert owner.count('read_auxiliary_lines(image_path)') + core.count(
+        'read_auxiliary_lines(image_path)'
+    ) >= 2
+    assert '"auxiliary-overlay"' in (root / "ui" / "auxiliary_line_controller.py").read_text(encoding="utf-8")
 
 
 def test_actual_whole_entry_export_matches_same_preview_plan(tmp_path):
@@ -144,7 +151,7 @@ def test_actual_whole_entry_export_matches_same_preview_plan(tmp_path):
 
 def test_managed_project_auxiliary_sidecar_uses_data_storage(tmp_path):
     import json
-    from picture_capture.project_storage import (
+    from picture_capture.persistence.project_storage import (
         PROJECT_FORMAT, PROJECT_FORMAT_VERSION, manifest_path,
     )
     manifest = manifest_path(tmp_path)
@@ -165,11 +172,12 @@ def test_shift_click_routing_and_direct_delete_chip_are_wired():
 
     root = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
     source = (root / "app.py").read_text(encoding="utf-8")
-    controller = (root / "auxiliary_line_controller.py").read_text(encoding="utf-8")
+    controller = (root / "ui" / "auxiliary_line_controller.py").read_text(encoding="utf-8")
+    pointer_source = (root / "ui/canvas_pointer_workflow.py").read_text(encoding="utf-8")
     assert 'self.canvas.bind("<Shift-Button-1>", self.canvas_left_click)' in source
-    assert 'self._auxiliary_controller.delete_at_chip(x, y)' in source
-    assert 'self._auxiliary_controller.add(x, y)' in source
-    assert 'not self._section_editing and not self.polygon_draw_var.get()' in source
+    assert 'self._auxiliary_controller.delete_at_chip(x, y)' in pointer_source
+    assert 'self._auxiliary_controller.add(x, y)' in pointer_source
+    assert 'not self._section_editing and not self.polygon_draw_var.get()' in pointer_source
     shared = (root / "ui" / "overlay_delete_button.py").read_text(encoding="utf-8")
     assert "create_overlay_delete_button(" in controller
     assert 'text="[X]"' in shared
@@ -179,8 +187,8 @@ def test_shift_click_routing_and_direct_delete_chip_are_wired():
 
 
 def test_auxiliary_line_add_delete_chip_does_not_create_pdic_entries(monkeypatch):
-    from picture_capture.auxiliary_line_controller import AuxiliaryLineController
-    from picture_capture import auxiliary_line_controller as mod
+    from picture_capture.ui.auxiliary_line_controller import AuxiliaryLineController
+    from picture_capture.ui import auxiliary_line_controller as mod
 
     from picture_capture.ui import overlay_delete_button
 
@@ -351,7 +359,7 @@ def test_auxiliary_stop_excludes_same_headword_continuation_in_next_column():
 
 
 def test_auxiliary_preview_gaps_have_no_output_filenames_or_pdic_entries():
-    from picture_capture.crop_plan_formatting import page_crop_plan_dict
+    from picture_capture.crop.plan_formatting import page_crop_plan_dict
     from picture_capture.processing_core import PageCropPlan
 
     pieces = [
@@ -379,6 +387,6 @@ def test_auxiliary_preview_gaps_have_no_output_filenames_or_pdic_entries():
     assert all(piece["word"] != "【辅助不切】" for piece in formatted["entry_pieces"])
 
     root = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
-    preview_source = (root / "app.py").read_text(encoding="utf-8")
+    preview_source = (root / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
     assert 'text="【辅助不切】"' in preview_source
     assert '"auxiliary-gap"' in preview_source

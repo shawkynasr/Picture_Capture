@@ -4,14 +4,14 @@ import inspect
 
 from PIL import Image, ImageDraw
 
-from picture_capture.generic_block_roles import (
+from picture_capture.layout.generic_block_roles import (
     block_after_separator,
     generic_entry_candidates,
 )
 from picture_capture.models import AppSettings, Entry
-from picture_capture.page_understanding import understand_page
-from picture_capture.page_understanding_fusion import apply_page_understanding
-from picture_capture.profile_indent_ui import apply_indent_type_label
+from picture_capture.layout.page_understanding import understand_page
+from picture_capture.layout.page_understanding_fusion import apply_page_understanding
+from picture_capture.profile.indent_ui import apply_indent_type_label
 import picture_capture.processing as processing
 
 

@@ -10,13 +10,13 @@ from PIL import Image
 from picture_capture.crop.export_output import normalize_project_crop_widths
 from picture_capture.crop.settings import load_crop_settings, normalize_crop_settings_payload
 from picture_capture.models import AppSettings
-from picture_capture.processing_publish import (
+from picture_capture.crop.publish import (
     _journal_path,
     _publish_file_transaction,
     _write_journal,
     recover_incomplete_crop_publications,
 )
-from picture_capture.project_storage import (
+from picture_capture.persistence.project_storage import (
     _same_file_payload,
     migrate_legacy_project,
     project_activity_path,
@@ -50,7 +50,7 @@ def test_migration_casefold_collision_preserves_sources(tmp_path):
 
 
 def test_crop_publish_rolls_back_when_os_replace_fails(tmp_path, monkeypatch):
-    from picture_capture import processing_publish as publish
+    from picture_capture.crop import publish
 
     old, staged = tmp_path / "target.txt", tmp_path / ".target.tmp"
     old.write_text("old")
@@ -163,15 +163,15 @@ def test_bad_crop_settings_version_is_safe_and_corrupt_json_is_reported(tmp_path
 
 
 def test_page_artifact_edit_invalidates_metadata_clock(tmp_path, monkeypatch):
-    from picture_capture import project_center_metadata_cache as cache
-    from picture_capture.formats import write_pdic
+    from picture_capture.project import metadata_cache as cache
+    from picture_capture.io.formats import write_pdic
     from picture_capture.models import Entry
 
     monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "config")
     project = tmp_path / "legacy_project"
     project.mkdir()
     (project / "1.png").write_bytes(b"scan")
-    from picture_capture.recent_projects import recent_project_details
+    from picture_capture.project.recent_projects import recent_project_details
     row = {"path": str(project)}
     cache.store_details([recent_project_details(row)])
     assert cache.cached_details(project) is not None

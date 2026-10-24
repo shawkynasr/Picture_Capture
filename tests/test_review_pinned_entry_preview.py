@@ -13,12 +13,13 @@ from picture_capture.models import AppSettings, Entry
 
 def test_review_has_exactly_one_pinned_preview_owner():
     import picture_capture.app as app
-    import picture_capture.review_entry_classification_ui as classification_ui
+    import picture_capture.proofreading.entry_classification_ui as classification_ui
 
     app_source = Path(app.__file__).read_text(encoding="utf-8")
+    review_source = (Path(app.__file__).parent / "ui/review_workspace_workflow.py").read_text(encoding="utf-8")
     classification_source = Path(classification_ui.__file__).read_text(encoding="utf-8")
-    assert app_source.count("self.active_crop_host = ttk.Frame(editor_area") == 1
-    assert app_source.count("self.active_crop_label = tk.Label(self.active_crop_frame") == 1
+    assert review_source.count("self.active_crop_host = ttk.Frame(editor_area") == 1
+    assert review_source.count("self.active_crop_label = tk.Label(self.active_crop_frame") == 1
     assert "initialize_review_entry_classification" not in app_source
     assert "initialize_pinned_entry_preview" not in classification_source
     assert "refresh_pinned_entry_preview" not in classification_source
@@ -61,27 +62,29 @@ def test_pinned_and_inline_review_crops_follow_editor_character_count():
     import picture_capture.app as app
 
     source = Path(app.__file__).read_text(encoding="utf-8")
-    render_request = source.split("    def _request_render_rows(", 1)[1].split(
-        "    def render_rows(", 1
+    review_source = (Path(app.__file__).parent / "ui/review_workspace_workflow.py").read_text(encoding="utf-8")
+    render_request = review_source.split("def _request_render_rows(", 1)[1].split(
+        "\ndef render_rows(", 1
     )[0]
-    worker = render_request.split("        def worker():", 1)[1].split(
-        "        def done(payload)", 1
+    worker = render_request.split("    def worker():", 1)[1].split(
+        "    def done(payload)", 1
     )[0]
-    pinned = source.split("    def _update_active_crop_preview(", 1)[1].split(
-        "    def _ordinary_review_photo(", 1
+    crop_owner = (Path(app.__file__).parent / "ui/review_crop_actions.py").read_text(encoding="utf-8")
+    pinned = crop_owner.split("def _update_active_crop_preview(", 1)[1].split(
+        "\ndef _schedule_review_crop_height_update(", 1
     )[0]
     assert "ordinary_height_only=True" not in worker
     assert "ordinary_height_only=True" not in pinned
     assert "editor_text=editor_texts[index]" in worker
     assert "editor_text=self.vars[index].get()" in pinned
-    assert "var.trace_add(\"write\"" in source
-    assert "self._refresh_review_row_crop(i)" in source
+    assert "var.trace_add(\"write\"" in review_source
+    assert "self._refresh_review_row_crop(i)" in crop_owner
     assert 'extended_review_crop_box(' in pinned
     assert 'ordinary_box = _review_line_box(' in pinned
     assert 'round(multiplier * crop.height)' in pinned
     assert 'center_y - half_height' not in pinned
     assert '_review_crop_context(' in pinned
-    assert 'themed_display_image(crop, self.parent.appearance_mode)' in source
+    assert 'themed_display_image(crop, self.parent.appearance_mode)' in crop_owner
 
 
 def test_review_activity_uses_its_rendered_entry_not_a_resorted_main_index(monkeypatch):
@@ -121,16 +124,24 @@ def test_preview_ocr_and_async_crops_share_stable_review_entry_identity():
     import picture_capture.app as app_module
 
     source = Path(app_module.__file__).read_text(encoding="utf-8")
+    review_source = (Path(app_module.__file__).parent / "ui/review_workspace_workflow.py").read_text(encoding="utf-8")
+    ocr_source = (Path(app_module.__file__).parent / "ui/review_ocr_compare_workflow.py").read_text(encoding="utf-8")
+    crop_source = (Path(app_module.__file__).parent / "ui/review_crop_actions.py").read_text(encoding="utf-8")
+    entry_source = (Path(app_module.__file__).parent / "ui/review_entry_actions.py").read_text(encoding="utf-8")
     for before, after in (
         ("def _refresh_editor_ocr_compare(", "def _show_ocr_options("),
         ("def _update_active_crop_preview(", "def _ordinary_review_photo("),
         ("def set_active(", "def _scroll_editor_into_view("),
     ):
-        segment = source.split("    " + before, 1)[1].split("    " + after, 1)[0]
+        owner_source = (ocr_source if before == "def _refresh_editor_ocr_compare("
+                        else crop_source if before == "def _update_active_crop_preview("
+                        else entry_source)
+        segment = owner_source.split(before, 1)[1].split("\n" + after, 1)[0]
         assert "self._bound_row_entries()" in segment
         assert "self.parent._ordered_entries_reading_order()" not in segment
-    assert "(id(source), int(entry.x), int(entry.y), str(entry.word))" in source
-    assert "(id(entry), int(entry.x), int(entry.y), str(entry.word))" in source
+    assert "return _review_ocr._refresh_editor_ocr_compare(" in source
+    assert "(id(source), int(entry.x), int(entry.y), str(entry.word))" in review_source
+    assert "(id(entry), int(entry.x), int(entry.y), str(entry.word))" in review_source
 
 
 def test_review_extended_multiplier_first_row_is_persisted_and_updates_pinned_only():
@@ -140,14 +151,16 @@ def test_review_extended_multiplier_first_row_is_persisted_and_updates_pinned_on
 
     assert AppSettings().review_extended_crop_height_multiplier == 2.5
     source = Path(module.__file__).read_text(encoding="utf-8")
-    ui = source.split(
+    review_source = (Path(module.__file__).parent / "ui/review_workspace_workflow.py").read_text(encoding="utf-8")
+    ui = review_source.split(
         'review_info = self._review_collapsible_section(', 1
     )[1].split('def add_review_height_control(', 1)[0]
     assert 'text="切片更大高度范围倍数:"' in ui
     assert "review_extended_crop_multiplier_var" in ui
     assert ui.index('text="切片更大高度范围倍数:"') < ui.index('def add_review_height_control') if 'def add_review_height_control' in ui else True
-    apply = source.split('    def _apply_review_extended_crop_multiplier_setting(', 1)[1].split(
-        '    def _apply_review_main_ocr_display_options(', 1
+    appearance_source = (Path(module.__file__).parent / "ui/review_appearance_workflow.py").read_text(encoding="utf-8")
+    apply = appearance_source.split('def _apply_review_extended_crop_multiplier_setting(', 1)[1].split(
+        '\ndef _apply_review_main_ocr_display_options(', 1
     )[0]
     assert "self.parent.settings.review_extended_crop_height_multiplier = multiplier" in apply
     assert "self._active_crop_fixed_size = None" in apply
@@ -156,7 +169,7 @@ def test_review_extended_multiplier_first_row_is_persisted_and_updates_pinned_on
 
 
 def test_pinned_crop_uses_exact_ordinary_top_and_bottom_only_extension():
-    from picture_capture.review_crop_extension import (
+    from picture_capture.proofreading.crop_extension import (
         extended_review_crop_box, parse_review_crop_multiplier,
     )
     import pytest

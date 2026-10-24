@@ -12,13 +12,13 @@ from PIL import Image, ImageDraw
 from picture_capture.entry_classification import (
     get_entry_classification, register_entry_classification,
 )
-from picture_capture.entry_ocr_crop import (
+from picture_capture.ocr.entry_crop import (
     EntryOcrRowMetrics, entry_ocr_crop_box,
 )
-from picture_capture.entry_ocr_visual_scale import visual_oversized_head_height
-from picture_capture.layout_transform import LayoutTransform
+from picture_capture.ocr.entry_visual_scale import visual_oversized_head_height
+from picture_capture.geometry.layout_transform import LayoutTransform
 from picture_capture.models import AppSettings, Entry
-from picture_capture.ordinary_marker_ocr_text import bracketed_ocr_lemma
+from picture_capture.ordinary.marker_ocr_text import bracketed_ocr_lemma
 from picture_capture.processing_core import _ordinary_marker_local_crop
 
 
@@ -143,7 +143,7 @@ def test_marker_ocr_and_preview_use_identical_role_independent_visual_extent():
     from pathlib import Path
     base = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
     source = (base / "processing_core.py").read_text("utf-8")
-    preview = (base / "ocr_crop_preview_ui.py").read_text("utf-8")
+    preview = (base / "ui" / "ocr_crop_preview.py").read_text("utf-8")
     for content in (source, preview):
         assert "visual_oversized_head_height(" in content
         assert "visual_head_height=visual_height," in content
@@ -162,8 +162,11 @@ def test_existing_marker_ocr_fallback_applies_profile_bracket_extraction(
     monkeypatch, ocr_text, expected,
 ):
     """Exercise the real ordinary-marker OCR writer with OCR engines mocked."""
-    from picture_capture import processing_core, ocr_channel, dictionary_profile
-    from picture_capture import entry_ocr_crop, paddle_headwords
+    from picture_capture import processing_core
+    from picture_capture import ocr_channel
+    from picture_capture.profile import dictionary as dictionary_profile
+    from picture_capture.ocr import entry_crop as entry_ocr_crop
+    from picture_capture import paddle_headwords
 
     image = Image.new("RGB", (850, 580), "white")
     geometry = _Geometry(image)
@@ -234,8 +237,10 @@ def test_latin_or_profile_disabled_marker_ocr_does_not_cut_bracket_words(monkeyp
 
 def test_explicit_only_ocr_overwrites_previous_result_clears_failed_and_keeps_manual(monkeypatch):
     """User-triggered pure OCR must replace auto text, not act as blank-fill."""
-    from picture_capture import processing_core, ocr_channel, dictionary_profile
-    from picture_capture import entry_ocr_crop
+    from picture_capture import processing_core
+    from picture_capture import ocr_channel
+    from picture_capture.profile import dictionary as dictionary_profile
+    from picture_capture.ocr import entry_crop as entry_ocr_crop
 
     image = Image.new("RGB", (850, 580), "white")
     settings = _settings(ocr_replace=False)
@@ -313,9 +318,11 @@ def test_explicit_only_ocr_button_uses_overwrite_not_combined_blank_fill():
         Path(__file__).resolve().parents[1]
         / "src" / "picture_capture" / "app.py"
     ).read_text("utf-8")
-    body = source.split("def ocr_ordinary_lines_text_selected_scope(", 1)[1].split(
-        "\n    def run_combined_draw_action(", 1,
-    )[0]
+    marker_source = (
+        Path(__file__).resolve().parents[1]
+        / "src" / "picture_capture" / "ui" / "selected_marker_actions.py"
+    ).read_text("utf-8")
+    body = marker_source.split("def ocr_ordinary_lines_text_selected_scope(", 1)[1]
     assert "only_blank=False," in body
     assert "only_blank=True," not in body
     assert "if bool(entry.manually_selected)" in body

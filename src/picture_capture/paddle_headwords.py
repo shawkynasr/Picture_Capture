@@ -4,29 +4,29 @@ from __future__ import annotations
 
 The reusable OCR engine selection/execution channel lives in
 :mod:`picture_capture.ocr_channel`.  OCR-assisted separator generation is a
-separate consumer in :mod:`picture_capture.ocr_boundary_detection`.
+separate consumer in :mod:`picture_capture.ocr.boundary_detection`.
 
 The stable parser/evidence implementation remains in
 :mod:`picture_capture.paddle_headwords_core`; training-export-driven decision
-refinements remain in :mod:`picture_capture.evidence_fusion`; separator-Y
+refinements remain in :mod:`picture_capture.ocr.evidence_fusion`; separator-Y
 refinement is shared by Layout, OCR, and existing-PDIC workflows in
-:mod:`picture_capture.separator_y_refinement`.
+:mod:`picture_capture.refinement.separator_y`.
 
 This historical module path remains the public/runtime import surface so older
 plugins, tests and user tooling keep working unchanged.
 """
 
 from . import paddle_headwords_core as _core
-from .facade_compat import install_core_assignment_mirror, publish_core_namespace
+from .compat.facade_mirror import install_core_assignment_mirror, publish_core_namespace
 
 # This historical public path owns the broad core namespace contract. Copy core
 # symbols first, then let evidence-fusion overrides replace selected decisions.
 publish_core_namespace(globals(), _core)
 
-from . import evidence_fusion as _fusion
-from .evidence_fusion import *  # noqa: F401,F403
-from .ocr_boundary_detection import detect_ocr_headword_boundaries
-from .separator_y_refinement import refine_separator_y as _shared_refine_separator_y
+from .ocr import evidence_fusion as _fusion
+from .ocr.evidence_fusion import *  # noqa: F401,F403
+from .ocr.boundary_detection import detect_ocr_headword_boundaries
+from .refinement.separator_y import refine_separator_y as _shared_refine_separator_y
 
 # Keep the shared core visible for diagnostic/tests that intentionally inspect it.
 
