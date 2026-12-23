@@ -157,3 +157,59 @@ def test_atomic_multi_rename_rejects_mixed_or_stale_predecessors(tmp_path):
     with pytest.raises(ValueError, match="predecessor"):
         append_rename_batch(journal, [one, two], pdic_file=pdic)
     assert journal.read_bytes() == saved
+
+
+@pytest.mark.parametrize("size", [0, 1, 4095, 1048575, 1048576, 1048577, 2097169])
+def test_sha256_file_streams_every_byte_without_full_file_buffer(tmp_path, monkeypatch, size):
+    import hashlib
+    from pathlib import Path
+
+    source = tmp_path / "synthetic.bin"
+    data = (bytes(range(256)) * ((size + 255) // 256))[:size]
+    source.write_bytes(data)
+    expected = hashlib.sha256(data).hexdigest()
+    original_open = Path.open
+    read_sizes = []
+
+    class BoundedReader:
+        def __init__(self, file):
+            self.file = file
+
+        def __enter__(self):
+            self.file.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.file.__exit__(*args)
+
+        def read(self, size=-1):
+            assert 0 < size <= 1024 * 1024
+            read_sizes.append(size)
+            return self.file.read(size)
+
+    def tracked_open(path, *args, **kwargs):
+        file = original_open(path, *args, **kwargs)
+        return BoundedReader(file) if path == source else file
+
+    monkeypatch.setattr(Path, "open", tracked_open)
+    assert sha256_file(source) == expected
+    assert read_sizes
+    source.unlink()
+    assert sha256_file(source) is None
+
+
+def test_sha256_file_does_not_treat_unreadable_source_as_missing(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    source = tmp_path / "source.png"
+    source.write_bytes(b"synthetic")
+    original_open = Path.open
+
+    def denied(path, *args, **kwargs):
+        if path == source:
+            raise PermissionError("synthetic access failure")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", denied)
+    with pytest.raises(PermissionError):
+        sha256_file(source)

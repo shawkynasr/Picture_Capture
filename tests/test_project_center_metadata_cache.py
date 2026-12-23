@@ -74,3 +74,45 @@ def test_corrupt_metadata_index_fails_open(tmp_path, monkeypatch):
     monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path)
     (tmp_path / "project_center_metadata.json").write_text("{invalid", encoding="utf-8")
     assert cache.read_index() == {}
+
+
+def test_card_batch_reuses_index_but_reloads_after_manual_clear(tmp_path, monkeypatch):
+    from picture_capture.project import recent_projects
+
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    roots = [tmp_path / f"dictionary-{i}" for i in range(3)]
+    for root in roots:
+        root.mkdir()
+        (root / "0001.png").write_bytes(b"image")
+    rows = [{"path": str(root), "last_page_index": 0} for root in roots]
+    expected = [recent_project_details(row) for row in rows]
+    cache.store_details(expected)
+
+    read_index = cache.read_index
+    reads = []
+    def counted_read():
+        reads.append(True)
+        return read_index()
+    monkeypatch.setattr(cache, "read_index", counted_read)
+    assert cache.details_with_cache(rows) == expected
+    assert len(reads) == 2  # one batch read and one fresh publication read
+
+    original_details = recent_projects.recent_project_details
+    original_iterdir = Path.iterdir
+    scanned = []
+    def counted_iterdir(path):
+        if path in roots:
+            scanned.append(path)
+        return original_iterdir(path)
+    def invalidate_after_first(row, **kwargs):
+        detail = original_details(row, **kwargs)
+        if row == rows[0]:
+            cache.clear_cached_details(roots[1])
+            (roots[2] / "0002.png").write_bytes(b"image")
+        return detail
+    monkeypatch.setattr(Path, "iterdir", counted_iterdir)
+    monkeypatch.setattr(recent_projects, "recent_project_details", invalidate_after_first)
+    refreshed = cache.details_with_cache(rows)
+    assert [detail["image_count"] for detail in refreshed] == [1, 1, 2]
+    assert scanned == roots[1:]
+    assert cache.cached_details(roots[2])["image_count"] == 2

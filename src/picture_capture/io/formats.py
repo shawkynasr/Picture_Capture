@@ -5,7 +5,7 @@ import os
 import tempfile
 
 from ..models import Entry, PolygonRegion
-from ..text.encoding import read_text_detected
+from ..text.encoding import decode_text_bytes, read_text_detected
 from ..persistence.project_storage import pdic_path_for_image, note_page_artifact_edit
 
 
@@ -32,12 +32,50 @@ def write_text_atomic(path: Path, text: str, *, encoding: str = "utf-8") -> None
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        # Compare against the *actual* staged bytes, not a separately
+        # reconstructed text encoding (notably on Windows with CRLF).
+        expected_bytes = temp_path.read_bytes()
         os.replace(temp_path, path)
-    except Exception:
+        # A filesystem adapter may return normally without moving the staged
+        # file. A concurrent writer may also replace the destination after
+        # our call. Neither case can be reported as a successful PDIC/PPP
+        # publication: fail closed and never overwrite a foreign version.
+        try:
+            staging_remains = temp_path.exists()
+            committed_bytes = path.read_bytes()
+        except OSError as verification_error:
+            failure = RuntimeError(
+                "Atomic sidecar replace returned but its disk state cannot "
+                "be verified; inspect the target and .tmp file"
+            )
+            failure.verification_error = verification_error
+            raise failure from verification_error
+        if staging_remains or committed_bytes != expected_bytes:
+            raise RuntimeError(
+                "Atomic sidecar replace returned without a verified byte-exact "
+                "publication; inspect the target and .tmp file"
+            )
+    except Exception as publication_error:
         if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                # Failure to remove an unfinished PDIC/PPP staging file must
+                # not hide the original write/replace error. Keep both exact
+                # exception objects available for safe manual recovery.
+                failure = RuntimeError(
+                    "Atomic sidecar publication failed and temporary-file "
+                    "cleanup also failed; inspect the target and .tmp file"
+                )
+                failure.publication_error = publication_error
+                failure.cleanup_error = cleanup_error
+                raise failure from publication_error
         raise
 
+
+def native_text_bytes(text: str, *, encoding: str = "utf-8") -> bytes:
+    """Match default text-mode newline translation for unpublished proposals."""
+    return text.replace("\n", os.linesep).encode(encoding)
 
 def write_text_if_changed(path: Path, text: str, *, encoding: str = "utf-8") -> bool:
     """Skip atomic replacement when the serialized content is already identical.
@@ -47,7 +85,7 @@ def write_text_if_changed(path: Path, text: str, *, encoding: str = "utf-8") -> 
     """
     target = Path(path)
     # write_text_atomic uses text mode; Windows stores its LF lines as CRLF.
-    payload = text.replace("\n", os.linesep).encode(encoding)
+    payload = native_text_bytes(text, encoding=encoding)
     try:
         if target.read_bytes() == payload:
             return False
@@ -59,10 +97,19 @@ def write_text_if_changed(path: Path, text: str, *, encoding: str = "utf-8") -> 
 
 
 def read_pdic(path: Path) -> list[Entry]:
-    entries: list[Entry] = []
     if not path.exists():
-        return entries
-    for number, raw in enumerate(read_text_detected(path)[0].splitlines(), 1):
+        return []
+    return _parse_pdic_text(path, read_text_detected(path)[0])
+
+
+def parse_pdic_bytes(path: Path, data: bytes) -> list[Entry]:
+    """Decode and parse the exact captured bytes without reopening the file."""
+    return _parse_pdic_text(path, decode_text_bytes(data)[0])
+
+
+def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
+    entries: list[Entry] = []
+    for number, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
         fields = raw.split("#")
@@ -85,13 +132,8 @@ def read_pdic(path: Path) -> list[Entry]:
     return entries
 
 
-def write_pdic(path: Path, entries: list[Entry], image_width: int, pages: tuple[str, str, str]) -> bool:
-    # Shared persistence boundary: callers include deferred saves and batch
-    # writers, which do not always pass through the GUI save method.
-    marker = path.with_name(f".{path.name}.r3-inflight.json")
-    if marker.exists():
-        raise RuntimeError("Unresolved R3 transaction; refusing PDIC write")
-    path.parent.mkdir(parents=True, exist_ok=True)
+def serialize_pdic_text(entries: list[Entry], image_width: int, pages: tuple[str, str, str]) -> str:
+    """Serialize PDIC without touching disk; the caller owns publication."""
     current, previous, following = pages
     records: list[str] = []
     for entry in entries:
@@ -102,8 +144,24 @@ def write_pdic(path: Path, entries: list[Entry], image_width: int, pages: tuple[
             f"{word}#{entry.x}#{entry.y}#{x_percent:g}#{y_percent:g}#"
             f"{current}#{previous}#{following}"
         )
+    return "\n".join(records) + ("\n" if records else "")
+
+def write_pdic(path: Path, entries: list[Entry], image_width: int, pages: tuple[str, str, str]) -> bool:
+    # Shared persistence boundary: callers include deferred saves and batch
+    # writers, which do not always pass through the GUI save method.
+    marker = path.with_name(f".{path.name}.r3-inflight.json")
+    # exists() follows symlinks and would treat an unresolved/dangling
+    # R3 recovery journal as absent. Only a missing directory entry
+    # clears ownership; unreadable marker status must fail closed.
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise RuntimeError("Unresolved R3 transaction; refusing PDIC write")
+    path.parent.mkdir(parents=True, exist_ok=True)
     return write_text_if_changed(
-        path, "\n".join(records) + ("\n" if records else ""), encoding="utf-8",
+        path, serialize_pdic_text(entries, image_width, pages), encoding="utf-8",
     )
 
 

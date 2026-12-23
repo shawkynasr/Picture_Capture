@@ -20,8 +20,7 @@ function bodies or dataclass semantics is not eligible for fast CI.
 
 ## Full-matrix independent coverage
 
-- GitHub scheduled run on the default branch every day at **12:19
-  Asia/Singapore** (GitHub cron may start later).
+- CI is event-driven; no daily cron is configured (including for forks).
 - Tagged `v*` release pushes and manual workflow dispatch trigger full CI.
 - All high-risk PRs trigger full CI **before merge**.
 - Existing release/macOS app and dedicated CPU OCR dependency workflows remain.

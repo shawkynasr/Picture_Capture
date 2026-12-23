@@ -198,6 +198,24 @@ def main() -> int:
                     app.update_idletasks()
                     app._page_index_grid.repaint()
                     lines = page_grid_segments(app.page_list)
+                    # Compare every horizontal divider to the original pixel
+                    # hit-test contract on the real native Tk viewport.
+                    tree = app.page_list
+                    width, height = tree.winfo_width(), tree.winfo_height()
+                    expected_rows = []
+                    previous = ""
+                    for y in range(height):
+                        current = str(tree.identify_row(y) or "")
+                        if previous and current != previous:
+                            expected_rows.append(y - 1)
+                        previous = current
+                    actual_rows = [y for x, y, w, h in lines
+                                   if x == 0 and w == width and h == 1]
+                    if actual_rows != expected_rows:
+                        raise RuntimeError(
+                            f"{label}: row dividers {actual_rows} do not match "
+                            f"native row hit-test boundaries {expected_rows}"
+                        )
                     vertical = [x for x, _y, w, _h in lines if w == 1]
                     visible_rows = app._visible_page_list_iids()
                     if not visible_rows:
@@ -272,6 +290,8 @@ def main() -> int:
                     raise RuntimeError(
                         "After scrolling, actual visible page thumbnails did not refresh: "
                         + str([(iid, pixel_for(iid)) for iid in bottom_iids])
+                        + f"; pending={sorted(thumbs._worker_pending)}"
+                        + f"; failed={sorted(thumbs._worker_failures)}"
                     )
 
                 # Reorder a non-initial page to the top and check its true
@@ -324,6 +344,15 @@ def main() -> int:
                 thumbs.width = 80
                 thumbs.apply()
                 thumbs._clear_images()
+                # Disabling invalidates pending Tk results but does not stop
+                # workers already writing derived PNGs. Drain their completion
+                # queue before TemporaryDirectory removes the synthetic project,
+                # including on assertion failure. The smoke watchdog still
+                # bounds this wait; no production shutdown waits on workers.
+                while thumbs._tasks.active:
+                    thumbs._tasks.collect()
+                    if thumbs._tasks.active:
+                        time.sleep(0.005)
                 for iid in app.page_list.get_children():
                     app.page_list.delete(iid)
                 app.project = saved_project

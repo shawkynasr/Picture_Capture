@@ -210,3 +210,60 @@ def test_worker_completion_exposes_no_tk_callback():
     finally:
         task.shutdown()
         jobs.get_page_thumbnail = original
+
+
+def test_large_warm_queue_only_visits_needed_candidates():
+    from itertools import islice
+
+    class CountingOrder(list):
+        reads = 0
+
+        def __iter__(self):
+            raise AssertionError("background queue must not be eagerly enumerated")
+
+        def __getitem__(self, index):
+            self.reads += 1
+            return super().__getitem__(index)
+
+    project = SimpleNamespace(images=range(10000))
+    preview = ui.PageThumbnailController.__new__(ui.PageThumbnailController)
+    preview.app = SimpleNamespace(current_index=0)
+    preview._visible_order = []
+    preview._warm_priority_key = preview._warm_priority(project)
+    preview._warm_order = CountingOrder(range(10000))
+    preview._warm_done = set(range(8000))
+    preview._warm_cursor = 0
+
+    assert list(islice(preview._candidate_indices(project), 2)) == [8000, 8001]
+    assert preview._warm_cursor == 8000
+    preview._warm_done.update((8000, 8001))
+    preview._warm_order.reads = 0
+    assert list(islice(preview._candidate_indices(project), 2)) == [8002, 8003]
+    assert preview._warm_order.reads <= 6
+
+    # A completed page still needs a fresh source-identity check if visible.
+    preview._visible_order = ["3", "4"]
+    assert list(islice(preview._candidate_indices(project), 2)) == [3, 4]
+
+
+def test_full_worker_slots_do_not_rebuild_background_queue(tmp_path, monkeypatch):
+    app = _FakeApp(tmp_path, 6)
+    preview = _controller(app, range(6))
+    preview._schedule_warm_cache()
+    assert preview._tasks.active == 2
+
+    def unexpected(*args):
+        raise AssertionError("no candidate work while worker slots are full")
+
+    monkeypatch.setattr(preview, "_candidate_indices", unexpected)
+    monkeypatch.setattr(preview, "_cache_names_for_project", unexpected)
+    preview._dispatch_jobs()
+    assert preview._tasks.active == 2
+    assert app.jobs[-1][0] == 50  # background-only cadence
+    preview._poll_job = None
+    preview._visible_order = [str(preview._tasks.calls[0])]
+    preview._schedule_poll()
+    assert app.jobs[-1][0] == 20  # waiting for actual viewport pixels
+    scheduled = len(app.jobs)
+    preview._schedule_poll()
+    assert len(app.jobs) == scheduled  # never stack polling callbacks

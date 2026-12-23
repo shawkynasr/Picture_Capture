@@ -2,13 +2,29 @@ from __future__ import annotations
 
 """Filesystem roots and transactional promotion for preprocessing outputs."""
 
+from collections import Counter
 import shutil
 from pathlib import Path
-from typing import Iterable
+from typing import TYPE_CHECKING, Callable, ContextManager, Iterable
+from uuid import uuid4
 
 from PIL import Image
 
+from ..persistence.file_lock import exclusive_file_lock
+from ..persistence.file_publication import publish_file_transaction, recover_journal
 from ..persistence.project_storage import image_preprocess_output_root
+from .export_proof import (
+    content_digest, record_export_proof, require_source_digest, verify_export_proof,
+)
+from .persistence import check_analysis_source_current
+from .promotion_recovery import (
+    JOURNAL, ORIGINAL_STAGE, WORKING_STAGE, promotion_backup, promotion_pending,
+    recover_promotion, write_promotion_journal,
+)
+
+if TYPE_CHECKING:
+    from ..models import AppSettings
+    from .models import OutputCanvasInfo, PreprocessAnalysis
 
 
 def preview_output_root(project_root: Path) -> Path:
@@ -21,6 +37,116 @@ def processed_output_root(project_root: Path) -> Path:
     path = image_preprocess_output_root(project_root) / "processed"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def preprocess_companion_paths(
+    output: Path, pages: Iterable[Path], *, suffix: str,
+) -> dict[Path, Path]:
+    """Preserve established names and distinguish pages sharing a stem."""
+    pages = list(pages)
+    stems = Counter(page.stem.casefold() for page in pages)
+    return {
+        page: (
+            output / "by-source" / f"{page.name}{suffix}"
+            if stems[page.stem.casefold()] > 1 else output / f"{page.stem}{suffix}"
+        )
+        for page in pages
+    }
+
+
+def _journal_directory(output_root: Path) -> Path:
+    directory = output_root / ".preprocess-publications"
+    if not directory.resolve().is_relative_to(output_root.resolve()):
+        raise ValueError(f"预处理恢复目录不在输出目录内：{directory}")
+    return directory
+
+
+def _publication_lock(directory: Path) -> ContextManager[None]:
+    return exclusive_file_lock(
+        directory / "publish.lock",
+        busy_message="预处理导出正在由其他进程发布",
+    )
+
+
+def _recover_publications(directory: Path, output_root: Path) -> None:
+    for state in ("pending", "committed"):
+        for journal in sorted(directory.glob(f".preprocess-publish-*.{state}.json")):
+            recover_journal(journal, allowed_root=output_root)
+
+
+def recover_incomplete_preprocess_promotions(project_root: Path) -> None:
+    """Recover before project page discovery, including missing working scans."""
+    root = Path(project_root).resolve()
+    if promotion_pending(root):
+        directory = _journal_directory(image_preprocess_output_root(root, create=False))
+        with _publication_lock(directory):
+            recover_promotion(root)
+
+
+def recover_incomplete_preprocess_publications(project_root: Path) -> None:
+    """Repair previous interrupted preprocessing transactions."""
+    recover_incomplete_preprocess_promotions(project_root)
+    output_root = image_preprocess_output_root(project_root, create=False)
+    directory = _journal_directory(output_root)
+    if not any(directory.glob(".preprocess-publish-*.json")):
+        return
+    with _publication_lock(directory):
+        _recover_publications(directory, output_root)
+
+
+def publish_processed_page(
+    project_root: Path,
+    page: Path,
+    analysis: PreprocessAnalysis,
+    image_path: Path,
+    diagnostic_path: Path,
+    *,
+    canvas: OutputCanvasInfo,
+    settings: AppSettings,
+    save_image: Callable,
+    save_diagnostic: Callable,
+) -> None:
+    """Publish the rendered image and its diagnostic as one recoverable page."""
+    output_root = image_preprocess_output_root(project_root, create=False)
+    directory = _journal_directory(output_root)
+    boundary = output_root.resolve()
+    for target in (image_path, diagnostic_path):
+        if not target.parent.resolve().is_relative_to(boundary):
+            raise ValueError(f"预处理导出文件不在输出目录内：{target}")
+    token = uuid4().hex
+    staged_image = image_path.with_name(f".preprocess-image-{token}{image_path.suffix}")
+    staged_diagnostic = diagnostic_path.with_name(f".preprocess-report-{token}.json")
+    try:
+        source_digest = content_digest(page)
+        if analysis._source_digest is None or analysis._source_digest.hex() != source_digest:
+            raise OSError("预处理期间源图已变化或分析缺少内容指纹，请重新分析")
+        save_image(page, analysis, staged_image, canvas=canvas)
+        save_diagnostic(
+            page, analysis, staged_diagnostic, output_path=image_path,
+            canvas=canvas, settings=settings,
+        )
+        record_export_proof(staged_diagnostic, page, staged_image, source_digest)
+        with _publication_lock(directory):
+            if promotion_pending(Path(project_root)):
+                raise RuntimeError("发现未完成的预处理切换，请重新打开项目恢复后再导出")
+            _recover_publications(directory, output_root)
+            for target in (image_path, diagnostic_path):
+                if target.is_symlink() or (target.exists() and not target.is_file()):
+                    raise OSError(f"预处理导出目标不是普通文件：{target}")
+            # Rendering and diagnostic serialization may take time. Check the
+            # source again before replacing either published file.
+            check_analysis_source_current(analysis, page)
+            require_source_digest(page, source_digest)
+            publish_file_transaction(
+                [(staged_image, image_path), (staged_diagnostic, diagnostic_path)],
+                namespace="preprocess",
+                rollback_failure="预处理导出失败，且回滚旧文件时发生错误；已保留隐藏 .bak 恢复副本。",
+                journal_directory=directory,
+                defer_committed_cleanup=True,
+            )
+    finally:
+        staged_image.unlink(missing_ok=True)
+        staged_diagnostic.unlink(missing_ok=True)
 
 
 def promote_processed_pages(
@@ -48,6 +174,18 @@ def promote_processed_pages(
         if not page.is_file():
             raise FileNotFoundError(page)
 
+    if len(set(page_list)) != len(page_list):
+        raise ValueError("所选工作页面重复")
+    output_root = image_preprocess_output_root(root, create=False)
+    directory = _journal_directory(output_root)
+    with _publication_lock(directory):
+        _recover_publications(directory, output_root)
+        return _promote_verified_pages(root, page_list, backup_dirname=backup_dirname)
+
+
+def _promote_verified_pages(
+    root: Path, page_list: list[Path], *, backup_dirname: str,
+) -> tuple[Path, tuple[Path, ...]]:
     processed_root = processed_output_root(root)
     missing = [
         page.name
@@ -63,9 +201,7 @@ def promote_processed_pages(
             f"缺少：{sample}{suffix}"
         )
 
-    backup = root / str(backup_dirname or "__before__")
-    if backup.exists() and not backup.is_dir():
-        raise RuntimeError(f"原图备份路径不是文件夹：{backup}")
+    backup = promotion_backup(root, str(backup_dirname or "__before__"))
     conflicts = [
         page.name for page in page_list if (backup / page.name).exists()
     ]
@@ -78,87 +214,61 @@ def promote_processed_pages(
             "如需重做，请先从原图恢复后再重新预处理。"
         )
 
-    backup_stage = root / ".__preprocess_before__.staging"
-    new_stage = root / ".__preprocess_working__.staging"
-    if backup_stage.exists() or new_stage.exists():
+    backup_stage = root / ORIGINAL_STAGE
+    new_stage = root / WORKING_STAGE
+    if promotion_pending(root):
         raise RuntimeError(
-            "发现上次未完成的预处理切换暂存目录；请先检查项目目录后再重试。"
+            "发现未完成的预处理切换；请重新打开项目恢复后再重试。"
         )
 
     backup_preexisted = backup.exists()
-    moved_originals: list[tuple[Path, Path]] = []
-    finalized_backups: list[tuple[Path, Path]] = []
-    published: list[Path] = []
+    payload = {
+        "version": 1, "state": "pending", "backup": backup.name,
+        "backup_preexisted": backup_preexisted, "pages": [],
+    }
     try:
-        backup_stage.mkdir()
         new_stage.mkdir()
-
-        # Copy + decode-verify every selected processed image before touching any
-        # corresponding working image.
+        source_digests: dict[Path, str] = {}
         for page in page_list:
-            source = processed_root / page.name
             staged = new_stage / page.name
-            shutil.copy2(source, staged)
+            shutil.copy2(processed_root / page.name, staged)
             with Image.open(staged) as opened:
                 opened.verify()
+            source_digests[page] = verify_export_proof(processed_root.parent / "meta", page, staged)
+            payload["pages"].append({
+                "name": page.name, "source": source_digests[page], "output": content_digest(staged),
+            })
 
-        # Temporarily remove only the selected originals from the project root.
+        for page in page_list:
+            require_source_digest(page, source_digests[page])
+        # Before any original is moved, persist the complete recovery evidence.
+        write_promotion_journal(root, payload)
+        backup_stage.mkdir()
         for page in page_list:
             stored = backup_stage / page.name
             page.replace(stored)
-            moved_originals.append((page, stored))
+            require_source_digest(stored, source_digests[page])
 
-        # Publish processed pages under the same filenames. Unselected project
-        # pages remain exactly where they are and are not modified.
         for page in page_list:
-            staged = new_stage / page.name
-            target = root / page.name
-            staged.replace(target)
-            published.append(target)
+            if page.exists() or page.is_symlink():
+                raise FileExistsError(page)
+            (new_stage / page.name).replace(page)
 
-        # Merge this batch's originals into the persistent backup folder only
-        # after all processed working pages have been published successfully.
         backup.mkdir(exist_ok=True)
-        for original, staged_backup in moved_originals:
-            final_backup = backup / original.name
-            staged_backup.replace(final_backup)
-            finalized_backups.append((original, final_backup))
+        for page in page_list:
+            final_backup = backup / page.name
+            if final_backup.exists() or final_backup.is_symlink():
+                raise FileExistsError(final_backup)
+            (backup_stage / page.name).replace(final_backup)
 
-        shutil.rmtree(backup_stage, ignore_errors=True)
-        shutil.rmtree(new_stage, ignore_errors=True)
-        return backup, tuple(published)
+        payload["state"] = "committed"
+        write_promotion_journal(root, payload)
     except Exception:
-        # Remove newly published pages before restoring their originals.
-        for target in reversed(published):
-            try:
-                if target.exists():
-                    target.unlink()
-            except OSError:
-                pass
-
-        # Originals already merged into __before__ are restored first.
-        for original, final_backup in reversed(finalized_backups):
-            try:
-                if final_backup.exists() and not original.exists():
-                    final_backup.replace(original)
-            except OSError:
-                pass
-
-        # Originals still waiting in the transaction staging directory are also
-        # restored. Pre-existing __before__ contents are never touched.
-        for original, staged_backup in reversed(moved_originals):
-            try:
-                if staged_backup.exists() and not original.exists():
-                    staged_backup.replace(original)
-            except OSError:
-                pass
-
-        shutil.rmtree(backup_stage, ignore_errors=True)
-        shutil.rmtree(new_stage, ignore_errors=True)
-        if not backup_preexisted and backup.exists():
-            try:
-                if not any(backup.iterdir()):
-                    backup.rmdir()
-            except OSError:
-                pass
+        if (root / JOURNAL).exists():
+            recover_promotion(root)
+        else:
+            # No original could have moved before the durable pending marker.
+            shutil.rmtree(new_stage, ignore_errors=True)
         raise
+    recover_promotion(root)
+    return backup, tuple(page_list)

@@ -9,6 +9,7 @@ Only widget pixels in the visible viewport are inspected; no scan data I/O.
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
 from typing import Any, Callable
 
 
@@ -46,11 +47,26 @@ def page_grid_segments(tree: Any) -> list[tuple[int, int, int, int]]:
         preceding = row(body_top)
         # Every transition after a data row is its bottom border. Ignore
         # the heading/body change because the theme draws its own heading.
-        for y in range(body_top + 1, height):
+        native_rows = isinstance(tree, ttk.Treeview)
+        y = body_top + 1
+        while y < height:
+            if native_rows and preceding:
+                # Native Treeview rows occupy contiguous vertical intervals.
+                # Skip their interiors using the native bbox, but keep hit-test
+                # semantics at the viewport edge and when bbox is unavailable.
+                bounds = tree.bbox(preceding)
+                if bounds and len(bounds) == 4:
+                    top, bottom = int(bounds[1]), int(bounds[1]) + int(bounds[3])
+                    boundary = min(height, bottom)
+                    if top <= y - 1 and y < boundary and row(boundary - 1) == preceding:
+                        y = boundary
+                        if y >= height:
+                            break
             current = row(y)
             if current != preceding and preceding:
                 segments.append((0, y - 1, width, 1))
             preceding = current
+            y += 1
 
         first_visible_iid = row(body_top)
         if all(hasattr(tree, attr) for attr in ("bbox", "cget", "tk")):

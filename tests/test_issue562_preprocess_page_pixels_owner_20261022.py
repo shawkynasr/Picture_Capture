@@ -6,19 +6,21 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image, ImageFilter, ImageOps
 
-from picture_capture import image_utils
+from picture_capture.preprocess import analysis_image as image_utils
 from picture_capture.preprocess import page_pixels as pixels
 
 
 def test_one_physical_owner_and_historical_function_identity() -> None:
-    root = Path(image_utils.__file__).resolve().parent
+    root = Path(image_utils.__file__).resolve().parents[1]
     assert Path(pixels.__file__).resolve() == root / "preprocess" / "page_pixels.py"
     for name in ("normalize_page_rgb", "_box_sum", "_generic_analysis_ink"):
         assert getattr(image_utils, name) is getattr(pixels, name)
         assert getattr(pixels, name).__module__ == "picture_capture.preprocess.page_pixels"
-    source = (root / "image_utils.py").read_text(encoding="utf-8")
+    source = (root / "preprocess/analysis_image.py").read_text(encoding="utf-8")
+    assert not (root / "image_utils.py").exists()
     assert "def normalize_page_rgb(" not in source
     assert "def _box_sum(" not in source
     assert "def _generic_analysis_ink(" not in source
@@ -128,14 +130,76 @@ def test_box_sum_preserves_zero_border_counts() -> None:
     np.testing.assert_array_equal(image_utils._box_sum(source, 1, 1), expected)
 
 
-def test_leaf_import_before_historical_image_utils_has_no_runtime_dependency_cycle() -> None:
+def test_leaf_import_before_preprocess_analysis_image_has_no_runtime_dependency_cycle() -> None:
     code = """
 import importlib, sys
 leaf = importlib.import_module('picture_capture.preprocess.page_pixels')
-assert 'picture_capture.image_utils' not in sys.modules
-root = importlib.import_module('picture_capture.image_utils')
+assert 'picture_capture.preprocess.analysis_image' not in sys.modules
+root = importlib.import_module('picture_capture.preprocess.analysis_image')
 assert root.normalize_page_rgb is leaf.normalize_page_rgb
 assert root._generic_analysis_ink is leaf._generic_analysis_ink
 """
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_rgb_normalization_transfers_detached_exif_result(monkeypatch, orientation):
+    image = Image.fromarray(
+        np.random.default_rng(562).integers(0, 256, (31, 19, 3), dtype=np.uint8),
+    )
+    exif = image.getexif()
+    exif[274] = orientation
+    image.info["exif"] = exif.tobytes()
+    original_bytes, original_info = image.tobytes(), image.info.copy()
+    transpose = ImageOps.exif_transpose
+    expected = transpose(image)
+    outputs = []
+
+    def observe(source):
+        result = transpose(source)
+        outputs.append(result)
+        return result
+
+    monkeypatch.setattr(ImageOps, "exif_transpose", observe)
+    try:
+        with pixels.normalize_page_rgb(image) as normalized:
+            assert normalized is outputs[0] and normalized is not image
+            assert normalized.mode == expected.mode
+            assert normalized.size == expected.size
+            assert normalized.tobytes() == expected.tobytes()
+            assert normalized.info == expected.info
+            normalized.putpixel((0, 0), (0, 0, 0))
+        assert image.tobytes() == original_bytes
+        assert image.info == original_info
+        assert image.size == (19, 31)
+    finally:
+        image.close()
+        expected.close()
+
+
+@pytest.mark.parametrize("mode", ["RGBA", "LA", "P", "1", "L", "CMYK"])
+@pytest.mark.parametrize("orientation", [1, 6, 8])
+def test_non_rgb_normalization_keeps_white_backed_pixels(mode, orientation):
+    with Image.fromarray(
+        np.random.default_rng(562).integers(0, 256, (31, 19, 4), dtype=np.uint8),
+    ) as rgba:
+        with rgba.convert(mode) as source:
+            if mode == "P":
+                source.info["transparency"] = 0
+            exif = source.getexif()
+            exif[274] = orientation
+            source.info["exif"] = exif.tobytes()
+            before = source.tobytes()
+            with ImageOps.exif_transpose(source) as oriented:
+                if "A" in oriented.getbands() or "transparency" in oriented.info:
+                    with oriented.convert("RGBA") as overlay, Image.new("RGBA", overlay.size, "white") as white:
+                        with Image.alpha_composite(white, overlay) as composed:
+                            expected = composed.convert("RGB")
+                else:
+                    expected = oriented.convert("RGB")
+                with expected, pixels.normalize_page_rgb(source) as normalized:
+                    assert normalized.mode == "RGB"
+                    assert normalized.size == expected.size
+                    assert normalized.tobytes() == expected.tobytes()
+            assert source.tobytes() == before

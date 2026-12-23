@@ -5,7 +5,7 @@ from __future__ import annotations
 These helpers own EXIF orientation, white-backed alpha compositing and the
 historical uint8 local ink predicate. They never resize, deskew, mutate source
 scans, construct OCR engines or apply higher-level denoising policy.
-The public image_utils facade re-exports the exact function objects.
+The shared analysis_image owner re-exports the exact function objects.
 """
 
 import numpy as np
@@ -23,24 +23,35 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
     For ordinary opaque RGB pages, pixel values are preserved exactly.
     """
     oriented = ImageOps.exif_transpose(image)
+    transferred = False
     try:
         has_alpha = "A" in oriented.getbands() or "transparency" in oriented.info
         if has_alpha:
-            rgba = oriented.convert("RGBA")
+            rgba = oriented if oriented.mode == "RGBA" else oriented.convert("RGBA")
             try:
-                white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                # Over an opaque white background, RGB paste with the RGBA
+                # alpha mask has the same channel rounding as alpha_composite.
+                # Avoid a full RGBA copy, composite and final RGB conversion.
+                white = Image.new("RGB", rgba.size, (255, 255, 255))
                 try:
-                    return Image.alpha_composite(white, rgba).convert("RGB")
-                finally:
+                    white.paste(rgba, (0, 0), rgba)
+                except BaseException:
                     white.close()
+                    raise
+                return white
             finally:
                 if rgba is not oriented:
                     rgba.close()
         if oriented.mode == "RGB":
-            return oriented.copy()
+            if oriented is image:
+                return image.copy()
+            # exif_transpose already allocated a detached RGB image.
+            # Transfer ownership instead of copying every full-resolution page.
+            transferred = True
+            return oriented
         return oriented.convert("RGB")
     finally:
-        if oriented is not image:
+        if not transferred and oriented is not image:
             oriented.close()
 
 

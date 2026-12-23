@@ -31,7 +31,11 @@ STAGES = frozenset({
 def sha256_file(path: Path) -> str | None:
     """Return actual file digest, never a guess based on file modification time."""
     try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        digest = hashlib.sha256()
+        with Path(path).open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
     except FileNotFoundError:
         return None
 

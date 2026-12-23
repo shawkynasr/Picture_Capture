@@ -120,10 +120,38 @@ def clear_cached_details(root: Path) -> None:
         pass
 
 
+def _index_identity(path: Path) -> tuple[int, ...] | None:
+    try:
+        stat = path.stat()
+        return (stat.st_dev, stat.st_ino, stat.st_size,
+                stat.st_mtime_ns, stat.st_ctime_ns)
+    except OSError:
+        return None
+
+
+def _batch_indices(rows):
+    # Reuse only within this refresh and while the index file is unchanged.
+    # Atomic replacement (including manual clear) invalidates the snapshot.
+    index = None
+    previous = None
+    for row in rows:
+        path = _path()
+        signature = _index_identity(path)
+        token = (path, signature) if signature is not None else None
+        if index is None or token is None or token != previous:
+            index = read_index()
+            previous = token if signature == _index_identity(path) else None
+        yield row, index
+
+
 def details_with_cache(rows: list[dict[str, object]]) -> list[dict[str, Any]]:
     """Load fast details, scan only misses, then update the persistent index."""
     from .recent_projects import recent_project_details
 
-    details = [recent_project_details(row) for row in rows]
+    details = [
+        recent_project_details(row, cache_index=index)
+        for row, index in _batch_indices(rows)
+    ]
+    # Publication must still read the current index, not the batch snapshot.
     store_details(details)
     return details

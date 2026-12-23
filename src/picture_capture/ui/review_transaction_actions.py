@@ -18,13 +18,22 @@ def _history(review: Any) -> CandidateReviewHistory:
 def capture_review_before(review: Any):
     # Capture exact source for safe persistence even if R2 evidence is opt-in.
     # The after-snapshot still blocks R3 Undo history in evidence mode.
-    return snapshot_review(review, allow_evidence=True)
+    return snapshot_review(
+        review, allow_evidence=True, allow_incomplete_history=True,
+    )
 
 
-def record_review_after(review: Any, before: Any, *, allow_unbound: bool = False) -> None:
+def record_review_after(review: Any, before: Any, *, allow_unbound: bool = False) -> bool:
+    """Return whether unavailable optional history warrants a save notice."""
+    if before is not None and not before.history_complete:
+        # No second full history snapshot is useful for this transaction.
+        # Preserve the old policy of invalidating unprovable replay chains.
+        invalidate_review_history(review)
+        return not getattr(review.parent.settings, "proofreading_event_capture", False)
     _history(review).record(
         before, snapshot_review(review, allow_unbound=allow_unbound),
     )
+    return False
 
 
 def record_owned_candidate_after(

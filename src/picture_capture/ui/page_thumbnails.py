@@ -9,6 +9,7 @@ The cache is disposable, never a modification to original scans.
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterator
 import os
 from pathlib import Path
 import tempfile
@@ -408,11 +409,12 @@ class PageThumbnailController:
         if self._visible_enabled():
             self._dispatch_jobs()
 
-    def _candidate_indices(self, project: Any) -> list[int]:
-        """Visible/current page first; below in sorted index, then all others."""
+    def _candidate_indices(self, project: Any) -> Iterator[int]:
+        """Yield viewport priorities, then unfinished work without copying the queue."""
         self._rebuild_warm_order(project)
         visible = list(self._visible_order)
-        current = str(self._warm_priority(project)[0])
+        current_index = self._warm_priority(project)[0]
+        current = str(current_index)
         if current in visible:
             pivot = visible.index(current)
             visible = visible[pivot:] + visible[:pivot]
@@ -424,12 +426,20 @@ class PageThumbnailController:
                 continue
             if 0 <= index < len(project.images) and index not in top:
                 top.append(index)
-        # The full-view current page takes precedence even if Treeview geometry
-        # has not yet mapped it on first project open.
-        current_index = self._warm_priority(project)[0]
         if current_index not in top and current_index not in self._warm_done:
             top.insert(0, current_index)
-        return top + [i for i in self._warm_order if i not in top]
+        # Visible pages are always reconsidered, including completed pages
+        # whose source identity may have changed. Background-only completed
+        # pages do not need to be stat'ed again on each two-worker dispatch.
+        yield from top
+        seen = set(top)
+        order = self._warm_order
+        while self._warm_cursor < len(order) and order[self._warm_cursor] in self._warm_done:
+            self._warm_cursor += 1
+        for offset in range(self._warm_cursor, len(order)):
+            index = order[offset]
+            if index not in seen and index not in self._warm_done:
+                yield index
 
     def _dispatch_jobs(self) -> None:
         project = getattr(self.app, "project", None)
@@ -440,6 +450,9 @@ class PageThumbnailController:
             self._warm_project_key = project_id
             self._warm_priority_key = None
             self._warm_done = set()
+        if self._tasks.active >= 2:
+            self._schedule_poll()
+            return
         names = self._cache_names_for_project()
         for index in self._candidate_indices(project):
             if self._tasks.active >= 2:
@@ -477,8 +490,15 @@ class PageThumbnailController:
     def _schedule_poll(self) -> None:
         if self._poll_job is not None or not self._tasks.active:
             return
+        # A visible miss is latency-sensitive; cache-only work can retain the
+        # slower polling cadence. Workers still never call Tk, and only one
+        # callback and two outstanding jobs are allowed.
+        visible_pending = any(
+            str(index) in self._visible_order for index in self._worker_pending
+        )
+        delay = 20 if visible_pending else 50
         try:
-            self._poll_job = self.app.after(50, self._collect_results)
+            self._poll_job = self.app.after(delay, self._collect_results)
         except tk.TclError:
             self._poll_job = None
 

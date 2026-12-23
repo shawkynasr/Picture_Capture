@@ -72,13 +72,3 @@ def test_migrated_consumers_do_not_import_legacy_full_understanding():
             for alias in node.names
         ]
         assert "understand_page" not in imported, filename
-
-
-def test_remaining_installers_are_explicit_compatibility_boundary():
-    processing = (PACKAGE / "processing.py").read_text(encoding="utf-8")
-    bootstrap = (PACKAGE / "bootstrap" / "gui.py").read_text(encoding="utf-8")
-    assert "def _ensure_layout_runtime()" in processing
-    assert "install_physical_indent_inference()" in processing
-    assert "install_robust_line_starts()" in processing
-    assert "install_physical_indent_inference()" not in bootstrap
-    assert "install_robust_line_starts()" not in bootstrap

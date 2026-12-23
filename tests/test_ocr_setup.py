@@ -143,7 +143,8 @@ def test_cross_platform_ci_and_release_packaging():
         "ubuntu-latest", "windows-latest"
     }
     assert "Risk-tier CI gate" in ci
-    assert "schedule:" in ci and "workflow_dispatch:" in ci
+    assert "schedule:" not in ci
+    assert "workflow_dispatch:" in ci
     assert 'tags: ["v*"]' in ci
     assert "scripts/ci_platform_check.py" in ci
 

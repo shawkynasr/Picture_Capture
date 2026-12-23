@@ -8,14 +8,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from picture_capture import (
-    image_preprocessing,
-)
+from picture_capture.preprocess import pipeline as image_preprocessing
 from picture_capture.preprocess import models as image_preprocessing_models
 from picture_capture.preprocess import persistence as image_preprocessing_persistence
 from picture_capture.preprocess import reporting as image_preprocessing_reporting
 from picture_capture.preprocess import storage as image_preprocessing_storage
-from picture_capture.image_preprocessing import (
+from picture_capture.preprocess.pipeline import (
     PreprocessAnalysis,
     analysis_is_current,
     analyze_preprocess_page,
@@ -1229,7 +1227,7 @@ def test_preprocess_export_writes_diagnostic_json_and_summary_csv(tmp_path: Path
     assert "perspective" in text
 
 
-def test_preprocess_analysis_roundtrip_and_source_signature(tmp_path: Path) -> None:
+def test_preprocess_analysis_roundtrip_and_source_signature(tmp_path: Path, monkeypatch) -> None:
     page = tmp_path / "0001.png"
     Image.new("RGB", (120, 180), "white").save(page)
     stat = page.stat()
@@ -1268,6 +1266,8 @@ def test_preprocess_analysis_roundtrip_and_source_signature(tmp_path: Path) -> N
         source_mtime_ns=stat.st_mtime_ns,
     )
 
+    monkeypatch.setattr(image_preprocessing, "analyze_preprocess_page", lambda *_a, **_kw: analysis)
+    analysis = image_preprocessing.analyze_preprocess_path(page, AppSettings())
     save_analysis(tmp_path, page, analysis)
     loaded = load_analysis(tmp_path, page)
 
@@ -1332,6 +1332,15 @@ def test_manual_perspective_quad_roundtrip(tmp_path: Path) -> None:
     assert load_manual_perspective_quad(tmp_path, page) is None
 
 
+def _record_promotion_fixture(page: Path, output: Path) -> None:
+    from picture_capture.preprocess.export_proof import content_digest, record_export_proof
+
+    report = output.parent / "meta" / f"{page.stem}.preprocess.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps({"page": page.name, "export": {"output_filename": page.name}}), encoding="utf-8")
+    record_export_proof(report, page, output / page.name, content_digest(page))
+
+
 def test_promote_processed_pages_supports_incremental_selected_ranges(
     tmp_path: Path,
 ) -> None:
@@ -1347,6 +1356,7 @@ def test_promote_processed_pages_supports_incremental_selected_ranges(
     output = image_preprocessing.processed_output_root(root)
     for index, value in enumerate((180, 220), start=1):
         Image.new("L", (32, 48), value).save(output / f"{index:04d}.tif")
+        _record_promotion_fixture(pages[index - 1], output)
 
     # Promote only body pages 1-2. Page 3 represents an appendix/table page and
     # must remain untouched even though the project contains it.
@@ -1371,6 +1381,7 @@ def test_promote_processed_pages_supports_incremental_selected_ranges(
     # A later, different page range may be promoted into the same __before__
     # directory without altering the originals already stored there.
     Image.new("L", (34, 50), 240).save(output / "0003.tif")
+    _record_promotion_fixture(pages[2], output)
     promote_processed_pages(root, [root / "0003.tif"])
 
     with Image.open(backup / "0001.tif") as opened:
@@ -1401,6 +1412,7 @@ def test_promote_processed_pages_requires_only_selected_exports_and_never_overwr
 
     output = image_preprocessing.processed_output_root(root)
     Image.new("RGB", (28, 38), "white").save(output / "0001.png")
+    _record_promotion_fixture(pages[0], output)
 
     # Requiring both pages still fails because page 2 is missing.
     try:
@@ -1447,12 +1459,14 @@ def test_main_workspace_exposes_and_locks_preprocess_mode():
     assert '("顶端对齐", "居中", "底部对齐")' in menu
     assert 'app.project_footer_buttons.append(button)' in tools
     assert 'and not getattr(app, "_batch_allow_page_navigation", False)' in page_controller
-    for snippet in ("def _preprocess_mode_active(", "export_diagnostic_json(", "export_summary_csv("):
+    for snippet in ("def _preprocess_mode_active(", "publish_processed_page(", "export_summary_csv("):
         assert snippet in preprocess
     for snippet in ("def _preprocess_mode_active(", "allow_page_navigation: bool = True"):
         assert snippet in app
     assert "_redraw_preprocess_preview(size)" in render_source
-    assert "普通编辑已锁定" in app
+    lifecycle = (root / "ui/main_app_lifecycle.py").read_text(encoding="utf-8")
+    assert "普通编辑已锁定" in lifecycle
+    assert "return _main_app_lifecycle.guard(" in app
 
 def test_global_deskew_prefers_reliable_physical_header_rule(
     monkeypatch,
@@ -2098,7 +2112,7 @@ def test_phase7m_preprocess_models_keep_historical_public_class_path() -> None:
         image_preprocessing.PreprocessAnalysis,
         image_preprocessing.OutputCanvasInfo,
     ):
-        assert cls.__module__ == "picture_capture.image_preprocessing"
+        assert cls.__module__ == "picture_capture.preprocess.pipeline"
         assert pickle.loads(pickle.dumps(cls)) is cls
 
 

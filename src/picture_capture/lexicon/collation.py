@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 
 
 @dataclass(frozen=True)
@@ -101,14 +102,16 @@ def parse_custom_order(text: str) -> list[str]:
     return tokens
 
 
+_TEXT_TRANSLATION = str.maketrans({
+    "’": "'", "‘": "'", "`": "'", "´": "'",
+    "–": "-", "—": "-", "−": "-", "‐": "-", "‑": "-",
+    "·": "", "•": "", "∙": "", "‧": "",
+})
+
+
 def _clean_text(word: str) -> str:
     text = unicodedata.normalize("NFC", (word or "").casefold().strip())
-    translate = str.maketrans({
-        "’": "'", "‘": "'", "`": "'", "´": "'",
-        "–": "-", "—": "-", "−": "-", "‐": "-", "‑": "-",
-        "·": "", "•": "", "∙": "", "‧": "",
-    })
-    return text.translate(translate)
+    return text.translate(_TEXT_TRANSLATION)
 
 
 def _fold_char(ch: str, keep_chars: set[str], fold_accents: bool) -> str:
@@ -122,13 +125,43 @@ def _fold_char(ch: str, keep_chars: set[str], fold_accents: bool) -> str:
 
 
 def _normalized_for_tokens(word: str, tokens: list[str], fold_accents: bool) -> str:
-    text = _clean_text(word)
-    keep_chars = {token for token in tokens if len(token) == 1}
+    return _normalized_text(_clean_text(word), {token for token in tokens if len(token) == 1}, fold_accents)
+
+
+def _normalized_text(text: str, keep_chars: set[str], fold_accents: bool) -> str:
     pieces: list[str] = []
     for ch in text:
         if ch.isalpha() or ch.isdigit():
             pieces.append(_fold_char(ch, keep_chars, fold_accents))
     return "".join(pieces)
+
+
+def _compile_order(order: str) -> tuple[set[str], dict[str, int], dict[str, tuple[str, ...]]]:
+    tokens = parse_custom_order(order)
+    ranks = {token: index + 1 for index, token in enumerate(tokens)}
+    single = {token for token in tokens if len(token) == 1}
+    groups: dict[str, list[str]] = {}
+    # Only multi-character units need prefix matching; the rest are direct lookups.
+    for token in sorted(tokens, key=lambda token: (-len(token), token)):
+        if len(token) > 1:
+            groups.setdefault(token[0], []).append(token)
+    return single, ranks, {first: tuple(group) for first, group in groups.items()}
+
+
+# Cache rules, never headwords or generated keys. Large custom alphabets are
+# still accepted but not retained by the process-wide bounded cache.
+_cached_order = lru_cache(maxsize=16)(_compile_order)
+
+
+def _order_plan(order: str) -> tuple[set[str], dict[str, int], dict[str, tuple[str, ...]]]:
+    return _cached_order(order) if len(order) <= 4096 else _compile_order(order)
+
+
+def _order_settings(actual: str, custom_order: str, custom_fold_accents: bool) -> tuple[str, bool]:
+    if actual == "custom":
+        return custom_order, bool(custom_fold_accents)
+    profile = PROFILES.get(actual, PROFILES["latin"])
+    return profile.order or LATIN_ORDER, profile.fold_accents
 
 
 def collation_key(
@@ -143,24 +176,16 @@ def collation_key(
         text = "".join(ch for ch in _clean_text(word) if ch.isalpha() or ch.isdigit())
         return tuple((0, ord(ch)) for ch in text), text
 
-    if actual == "custom":
-        tokens = parse_custom_order(custom_order)
-        fold_accents = bool(custom_fold_accents)
-    else:
-        profile = PROFILES.get(actual, PROFILES["latin"])
-        tokens = parse_custom_order(profile.order or LATIN_ORDER)
-        fold_accents = profile.fold_accents
-
-    # Longest token first lets custom multi-character units (ch, ll, dz, etc.)
-    # behave as a single alphabet element.
-    token_rank = {token: index + 1 for index, token in enumerate(tokens)}
-    candidates = sorted(tokens, key=lambda token: (-len(token), token))
-    normalized = _normalized_for_tokens(word, tokens, fold_accents)
+    order, fold_accents = _order_settings(actual, custom_order, custom_fold_accents)
+    keep_chars, token_rank, groups = _order_plan(order)
+    cleaned = _clean_text(word)
+    normalized = _normalized_text(cleaned, keep_chars, fold_accents)
     result: list[tuple[int, int]] = []
     i = 0
     while i < len(normalized):
+        ch = normalized[i]
         matched = None
-        for token in candidates:
+        for token in groups.get(ch, ()):
             if normalized.startswith(token, i):
                 matched = token
                 break
@@ -168,13 +193,15 @@ def collation_key(
             result.append((token_rank[matched], 0))
             i += len(matched)
             continue
-        ch = normalized[i]
-        if ch.isdigit():
+        rank = token_rank.get(ch)
+        if rank is not None:
+            result.append((rank, 0))
+        elif ch.isdigit():
             result.append((10_000, ord(ch)))
         else:
             result.append((20_000, ord(ch)))
         i += 1
-    return tuple(result), unicodedata.normalize("NFC", _clean_text(word))
+    return tuple(result), unicodedata.normalize("NFC", cleaned)
 
 
 def display_key(
@@ -187,23 +214,21 @@ def display_key(
     actual = auto_profile_key(language) if mode == "auto" else mode
     if actual == "unicode":
         return "".join(ch for ch in _clean_text(word) if ch.isalpha() or ch.isdigit())
-    if actual == "custom":
-        tokens = parse_custom_order(custom_order)
-        fold_accents = bool(custom_fold_accents)
-    else:
-        profile = PROFILES.get(actual, PROFILES["latin"])
-        tokens = parse_custom_order(profile.order or LATIN_ORDER)
-        fold_accents = profile.fold_accents
-    normalized = _normalized_for_tokens(word, tokens, fold_accents)
-    multi = sorted((token for token in tokens if len(token) > 1), key=lambda token: -len(token))
+    order, fold_accents = _order_settings(actual, custom_order, custom_fold_accents)
+    keep_chars, _, groups = _order_plan(order)
+    normalized = _normalized_text(_clean_text(word), keep_chars, fold_accents)
+    if not groups:
+        return normalized
     out: list[str] = []
     i = 0
     while i < len(normalized):
-        matched = next((token for token in multi if normalized.startswith(token, i)), None)
-        if matched:
-            out.append(f"<{matched}>")
-            i += len(matched)
+        ch = normalized[i]
+        for token in groups.get(ch, ()):
+            if normalized.startswith(token, i):
+                out.append(f"<{token}>")
+                i += len(token)
+                break
         else:
-            out.append(normalized[i])
+            out.append(ch)
             i += 1
     return "".join(out)

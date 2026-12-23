@@ -223,11 +223,11 @@ def record_final_decisions(
 def load_current_final_decisions(cache_path: Path, pdic_file: Path) -> dict[str, Any] | None:
     """Reject an audit from before a manual PDIC edit, not a cached guess."""
     path = final_decisions_path(cache_path)
-    if not path.exists():
-        return None
     try:
+        # This is derived OCR provenance, not an authority for human saves.
+        # Unavailable or non-object reports must not block proofreading.
         data = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("format") != "picture-capture-final-ocr-decisions-v1":
+        if not isinstance(data, dict) or data.get("format") != "picture-capture-final-ocr-decisions-v1":
             return None
         # A forced OCR refresh can regenerate proposals without changing the
         # PDIC. Do not attach old decisions to a different source OCR run.

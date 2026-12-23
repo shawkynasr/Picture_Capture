@@ -204,7 +204,9 @@ def recent_project_stub_details(row: dict[str, object]) -> dict[str, str | int |
     return result
 
 
-def recent_project_details(row: dict[str, object]) -> dict[str, str | int | bool]:
+def recent_project_details(
+    row: dict[str, object], *, cache_index: dict[str, object] | None = None,
+) -> dict[str, str | int | bool]:
     """Read display metadata without initializing or modifying the project."""
     root = Path(str(row.get("path") or "")).expanduser()
     last_page = str(row.get("last_page") or "").strip()
@@ -213,7 +215,7 @@ def recent_project_details(row: dict[str, object]) -> dict[str, str | int | bool
     except (TypeError, ValueError):
         last_page_index = -1
     from .metadata_cache import cached_details
-    cached = cached_details(root)
+    cached = cached_details(root) if cache_index is None else cached_details(root, cache_index)
     if cached is not None:
         count = int(cached.get("image_count") or 0)
         position = (

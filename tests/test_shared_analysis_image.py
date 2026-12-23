@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image, ImageDraw
 
-from picture_capture.image_utils import build_analysis_image
+from picture_capture.preprocess.analysis_image import build_analysis_image
 
 
 def _pixel(image: Image.Image, x: int, y: int) -> tuple[int, int, int]:
@@ -66,3 +66,50 @@ def test_shared_analysis_image_does_not_change_coordinates_or_source() -> None:
 
     assert cleaned.size == (51, 73)
     assert np.array_equal(np.asarray(image), np.asarray(before))
+
+
+def test_shared_analysis_whitening_matches_numpy_and_drops_exif_only_on_removal():
+    from dataclasses import asdict
+    from types import SimpleNamespace
+
+    from PIL import ImageOps
+    from picture_capture.preprocess.adaptive_denoise import adaptive_speck_remove_mask
+    from picture_capture.preprocess.analysis_image import normalize_page_rgb, _generic_analysis_ink
+
+    for mode in ("RGB", "RGBA", "L", "LA", "P", "1"):
+        for orientation in (1, 6):
+            with Image.new("RGB", (81, 63), (245, 248, 240)) as base:
+                draw = ImageDraw.Draw(base)
+                draw.point((5, 5), fill=(0, 10, 20))
+                draw.line((40, 10, 40, 50), fill="black", width=1)
+                image = base.convert(mode)
+            with image:
+                exif = image.getexif()
+                exif[274] = orientation
+                exif[270] = "scan description"
+                image.info["exif"] = exif.tobytes()
+                image.info["custom"] = "original"
+                before = image.tobytes()
+                original_info = image.info.copy()
+                with normalize_page_rgb(image) as normalized:
+                    with ImageOps.grayscale(normalized) as gray:
+                        ink = _generic_analysis_ink(gray)
+                    for strength in ("off", "auto"):
+                        remove, profile = adaptive_speck_remove_mask(ink, strength=strength)
+                        assert bool(np.any(remove)) == (strength == "auto")
+                        expected = np.asarray(normalized).copy()
+                        expected[remove] = 255
+                        settings = SimpleNamespace(analysis_denoise_strength=strength)
+                        with build_analysis_image(image, settings) as cleaned:
+                            assert cleaned is not image
+                            assert cleaned.mode == "RGB" and cleaned.size == normalized.size
+                            assert np.array_equal(np.asarray(cleaned), expected)
+                            expected_info = {} if strength == "auto" else normalized.info.copy()
+                            expected_info["analysis_denoise_profile"] = asdict(profile)
+                            expected_info["_picture_capture_analysis_strength"] = strength
+                            assert cleaned.info == expected_info
+                            assert dict(cleaned.getexif()) == (
+                                {} if strength == "auto" else dict(normalized.getexif())
+                            )
+                        assert image.tobytes() == before
+                        assert image.info == original_info
